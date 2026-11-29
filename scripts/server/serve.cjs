@@ -4760,7 +4760,8 @@ async function startLlm(settings = {}) {
     const strataReady = await strataAdapter.ensureServerRunning({
       modelPath,
       autoStart: true,
-      waitMs: 30000
+      waitMs: 30000,
+      contextSize: Number(settings.contextSize) || 32768
     });
     if (strataReady.ok) {
       PORT_LLM = strataAdapter.port;

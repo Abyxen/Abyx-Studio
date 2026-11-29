@@ -136,7 +136,9 @@ test('StrataAdapter supports readiness checks, non-streaming chat, SSE streaming
 
   try {
     const adapter = new StrataAdapter({ baseUrl: `http://127.0.0.1:${port}/v1` });
-    assert.ok(adapter.buildLaunchCommand('C:\\models\\moe.gguf', 8080).includes('strata launch --model-path "C:\\models\\moe.gguf" --no-tui --port 8080'));
+    const launchCmd = adapter.buildLaunchCommand('C:\\models\\moe.gguf', 8080);
+    assert.ok(launchCmd.includes('strata launch --model-path "C:\\models\\moe.gguf"'));
+    assert.ok(launchCmd.includes('--no-tui --yes --restart --no-api-key --port 8080'));
 
     const conn = await adapter.testConnection();
     assert.equal(conn.ok, true);
