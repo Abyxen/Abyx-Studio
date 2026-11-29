@@ -35,9 +35,19 @@ class StrataAdapter extends BaseProviderAdapter {
       : base;
   }
 
-  buildLaunchCommand(modelPath, port = this.port) {
+  buildLaunchCommand(modelPath, port = this.port, opts = {}) {
     const safePath = modelPath ? `"${modelPath}"` : '"<path-to-model>"';
-    return `${this.strataBin} launch --model-path ${safePath} --port ${port} --no-tui`;
+    const extra = [];
+    if (opts.contextSize) extra.push(`--context ${opts.contextSize}`);
+    if (opts.kvFormat) extra.push(`--kv ${opts.kvFormat}`);
+    if (opts.parallel) extra.push(`--parallel ${opts.parallel}`);
+    if (opts.vision) extra.push(`--vision ${opts.vision}`);
+    if (opts.mtp !== undefined) extra.push(`--mtp ${opts.mtp ? 'on' : 'off'}`);
+    if (opts.tune) extra.push(`--tune ${opts.tune}`);
+    if (opts.restart) extra.push('--restart');
+    if (opts.yes) extra.push('--yes');
+    const suffix = extra.length ? ` ${extra.join(' ')}` : '';
+    return `${this.strataBin} launch --model-path ${safePath} --port ${port} --no-tui${suffix}`;
   }
 
   async testConnection({ baseUrl, signal } = {}) {
@@ -72,13 +82,14 @@ class StrataAdapter extends BaseProviderAdapter {
     }));
   }
 
-  async ensureServerRunning({ modelPath = null, baseUrl, autoStart = false, waitMs = 90000 } = {}) {
+  async ensureServerRunning({ modelPath = null, baseUrl, autoStart = false, waitMs = 120000, contextSize = 65536, kvFormat = 'k8v4', parallel = 1, vision = 'off', mtp = true, tune = 'quick' } = {}) {
     const check = await this.testConnection({ baseUrl });
     if (check.ok) {
       return { ok: true, alreadyRunning: true, model: check.model };
     }
 
-    const launchCommand = this.buildLaunchCommand(modelPath, this.port);
+    const launchOpts = { contextSize, kvFormat, parallel, vision, mtp, tune, restart: true, yes: true };
+    const launchCommand = this.buildLaunchCommand(modelPath, this.port, launchOpts);
     if (!autoStart || !modelPath) {
       return {
         ok: false,
@@ -91,14 +102,24 @@ class StrataAdapter extends BaseProviderAdapter {
       let exitedEarly = false;
       let exitCode = null;
       if (process.platform === 'win32') {
-        const quotedCmd = `${this.strataBin} launch --model-path "${modelPath}" --port ${this.port} --no-tui`;
+        const quotedCmd = this.buildLaunchCommand(modelPath, this.port, launchOpts);
         this.childProcess = spawn(quotedCmd, [], {
           shell: true,
           windowsHide: true,
           stdio: 'ignore'
         });
       } else {
-        this.childProcess = spawn(this.strataBin, ['launch', '--model-path', modelPath, '--port', String(this.port), '--no-tui'], {
+        this.childProcess = spawn(this.strataBin, [
+          'launch', '--model-path', modelPath,
+          '--context', String(contextSize),
+          '--kv', String(kvFormat),
+          '--parallel', String(parallel),
+          '--vision', String(vision),
+          '--mtp', mtp ? 'on' : 'off',
+          '--tune', String(tune),
+          '--port', String(this.port),
+          '--no-tui', '--restart', '--yes'
+        ], {
           detached: true,
           stdio: 'ignore'
         });

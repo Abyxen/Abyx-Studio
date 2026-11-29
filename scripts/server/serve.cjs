@@ -4757,10 +4757,17 @@ async function startLlm(settings = {}) {
     await killBackend();
     await killOpenVinoWorker();
     await killLlm();
+    const targetContext = Math.max(65536, Number(settings.contextSize) || 65536);
     const strataReady = await strataAdapter.ensureServerRunning({
       modelPath,
       autoStart: true,
-      waitMs: 90000
+      waitMs: 120000,
+      contextSize: targetContext,
+      kvFormat: "k8v4",
+      parallel: 1,
+      vision: "off",
+      mtp: true,
+      tune: "quick"
     });
     if (strataReady.ok) {
       PORT_LLM = strataAdapter.port;
@@ -4770,7 +4777,7 @@ async function startLlm(settings = {}) {
       llmSettings = {
         ...llmSettings,
         model: filename,
-        contextSize: Math.max(512, Number(settings.contextSize) || 32768),
+        contextSize: targetContext,
         backendMode: "Strata (MoE Offload)",
         backendBinary: "strata",
         supportsThinking: true,
@@ -8064,19 +8071,20 @@ async function doLlmChat(req, res, body, retryCount = 0, routedModelInfo = null)
     const isStream = body.stream === true;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const webAugmentation = await augmentMessagesWithWebSearch(rawMessages, body);
+    const isStrata = llmSettings.backendBinary === "strata";
     const requestData = JSON.stringify({
       model: getServedLlmModelId(),
       messages: webAugmentation.messages,
-      temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.7,
+      temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : (isStrata ? 0.6 : 0.7),
       max_tokens: Math.max(1, Math.min(131072, Number(body.max_tokens) || Number(body.maxTokens) || 32768)),
       stream: isStream,
-      // New sampling parameters
+      // New sampling parameters (with anti-looping defaults for long-context MoE)
       top_p: Number.isFinite(Number(body.top_p)) ? Number(body.top_p) : 0.95,
       top_k: Number.isFinite(Number(body.top_k)) ? Number(body.top_k) : 40,
       min_p: Number.isFinite(Number(body.min_p)) ? Number(body.min_p) : 0.05,
-      repeat_penalty: Number.isFinite(Number(body.repeat_penalty)) ? Number(body.repeat_penalty) : 1.1,
-      frequency_penalty: Number.isFinite(Number(body.frequency_penalty)) ? Number(body.frequency_penalty) : 0.0,
-      presence_penalty: Number.isFinite(Number(body.presence_penalty)) ? Number(body.presence_penalty) : 0.0,
+      repeat_penalty: Number.isFinite(Number(body.repeat_penalty)) ? Number(body.repeat_penalty) : (isStrata ? 1.15 : 1.1),
+      frequency_penalty: Number.isFinite(Number(body.frequency_penalty)) ? Number(body.frequency_penalty) : (isStrata ? 0.1 : 0.0),
+      presence_penalty: Number.isFinite(Number(body.presence_penalty)) ? Number(body.presence_penalty) : (isStrata ? 0.15 : 0.0),
       seed: Number.isInteger(Number(body.seed)) ? Number(body.seed) : undefined,
       stop: Array.isArray(body.stop) ? body.stop : (body.stop ? [body.stop] : undefined),
     });
