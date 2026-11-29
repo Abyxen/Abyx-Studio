@@ -11,6 +11,8 @@ const https = require('node:https');
 const os = require('node:os');
 const { exec } = require('node:child_process');
 const credentialStore = require('../security/credential_store');
+const { detectIfMoe } = require('./moe_detector');
+const StrataAdapter = require('../providers/strata_adapter');
 
 /**
  * InferenceQueue - Hardware-Aware Serialized Execution Queue
@@ -93,6 +95,7 @@ class InferenceQueue {
 class ModelRouter {
   constructor(options = {}) {
     this.localBaseUrl = options.localBaseUrl || 'http://127.0.0.1:10086';
+    this.strataAdapter = options.strataAdapter || new StrataAdapter({ baseUrl: options.strataBaseUrl });
     this.defaultModel = options.defaultModel || 'AbyxV2 9B.gguf';
     this.timeoutMs = options.timeoutMs || 240000; // 4 min timeout for deep reasoning
 
@@ -212,7 +215,10 @@ class ModelRouter {
       ],
       usage: res.usage,
       durationMs: res.durationMs,
-      provider: res.provider
+      provider: res.provider,
+      targetBackend: res.targetBackend || 'llama',
+      isMoe: Boolean(res.isMoe),
+      engineLabel: res.engineLabel || '[Engine: Llama (Dense VRAM)]'
     };
   }
 
@@ -232,6 +238,8 @@ class ModelRouter {
    */
   async generateResponse({
     model = 'auto',
+    modelPath = null,
+    architecture = null,
     messages = [],
     temperature,
     maxTokens,
@@ -280,10 +288,53 @@ class ModelRouter {
       finalMessages.push(msg);
     }
 
-    // Try Local Endpoint First
+    const effectiveModel = model === 'auto' ? this.defaultModel : model;
+    const routing = detectIfMoe({ model: effectiveModel, path: modelPath, architecture });
+    const targetBackend = routing.targetBackend;
+    console.log(`[MODEL_ROUTER] ${routing.engineLabel} model="${effectiveModel}" (${routing.reason})`);
+
+    if (targetBackend === 'strata') {
+      try {
+        const strataResult = await this._callStrataEndpoint({
+          model: effectiveModel,
+          modelPath,
+          messages: finalMessages,
+          temperature: effectiveTemp,
+          maxTokens: effectiveMaxTokens,
+          seed: effectiveSeed,
+          tools,
+          signal,
+          onChunk
+        });
+        return {
+          ...strataResult,
+          provider: 'strata',
+          targetBackend: 'strata',
+          isMoe: true,
+          engineLabel: routing.engineLabel,
+          durationMs: Date.now() - startMs
+        };
+      } catch (strataErr) {
+        console.warn(`[MODEL_ROUTER] Strata MoE endpoint failed (${strataErr.message}). Attempting cloud fallback.`);
+        const cloudResult = await this._callCloudFallback({
+          model,
+          messages: finalMessages,
+          temperature: effectiveTemp,
+          maxTokens: effectiveMaxTokens,
+          profileId,
+          signal
+        });
+        if (cloudResult) {
+          return { ...cloudResult, targetBackend: 'cloud', isMoe: true, engineLabel: routing.engineLabel, durationMs: Date.now() - startMs };
+        }
+        throw new Error(`MoE inference failed: ${strataErr.message}`);
+      }
+    }
+
+    // Dense model -> Local Llama Endpoint First
     try {
       const localResult = await this._callLocalEndpoint({
-        model: model === 'auto' ? this.defaultModel : model,
+        model: effectiveModel,
         messages: finalMessages,
         temperature: effectiveTemp,
         maxTokens: effectiveMaxTokens,
@@ -296,6 +347,9 @@ class ModelRouter {
       return {
         ...localResult,
         provider: 'local_llama_server',
+        targetBackend: 'llama',
+        isMoe: false,
+        engineLabel: routing.engineLabel,
         durationMs: Date.now() - startMs
       };
     } catch (localErr) {
@@ -314,12 +368,41 @@ class ModelRouter {
       if (cloudResult) {
         return {
           ...cloudResult,
+          targetBackend: 'cloud',
+          isMoe: false,
+          engineLabel: routing.engineLabel,
           durationMs: Date.now() - startMs
         };
       }
 
       throw new Error(`Model inference failed: Local model offline (${localErr.message}) and no cloud credentials available.`);
     }
+  }
+
+  /**
+   * Execute MoE chat completion on Strata engine via serialized hardware queue
+   */
+  async _callStrataEndpoint({ model, modelPath = null, messages, temperature, maxTokens, seed, tools, signal, onChunk }) {
+    return this.localQueue.run(async () => {
+      const readiness = await this.strataAdapter.ensureServerRunning({
+        modelPath,
+        autoStart: Boolean(modelPath)
+      });
+      if (!readiness.ok) {
+        console.warn(`[MODEL_ROUTER] Strata offline. Start with: ${readiness.launchCommand}`);
+        throw new Error(readiness.error);
+      }
+      return this.strataAdapter.chat({
+        model,
+        messages,
+        temperature,
+        maxTokens,
+        seed,
+        tools,
+        signal,
+        onChunk
+      });
+    }, signal);
   }
 
   /**

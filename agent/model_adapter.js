@@ -188,7 +188,10 @@ If you do not need to call a tool, answer normally.
         }
       ],
       usage: response.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-      durationMs: response.durationMs || 0
+      durationMs: response.durationMs || 0,
+      targetBackend: response.targetBackend || 'llama',
+      isMoe: Boolean(response.isMoe),
+      engineLabel: response.engineLabel || '[Engine: Llama (Dense VRAM)]'
     };
   }
 }

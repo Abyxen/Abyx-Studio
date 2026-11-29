@@ -198,6 +198,16 @@ class RuntimeController extends EventEmitter {
         const choice = response.choices && response.choices[0];
         const message = choice ? choice.message : { content: '' };
 
+        if (response.engineLabel) {
+          emitEvent('model:routed', {
+            step: stepCount,
+            model: response.model,
+            targetBackend: response.targetBackend || 'llama',
+            isMoe: Boolean(response.isMoe),
+            engineLabel: response.engineLabel
+          });
+        }
+
         if (message.reasoning_content) {
           emitEvent('reasoning:delta', { step: stepCount, reasoning: message.reasoning_content });
         }
