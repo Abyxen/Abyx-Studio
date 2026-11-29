@@ -82,7 +82,8 @@ class StrataAdapter extends BaseProviderAdapter {
     try {
       const args = ['launch', '--model-path', modelPath, '--no-tui', '--port', String(this.port)];
       this.childProcess = spawn(this.strataBin, args, {
-        detached: true,
+        detached: process.platform !== 'win32',
+        shell: process.platform === 'win32',
         windowsHide: true,
         stdio: 'ignore'
       });

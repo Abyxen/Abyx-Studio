@@ -344,149 +344,170 @@ function ChatThinkingSection({
     });
   }
 
+  const [copiedTrace, setCopiedTrace] = useState(false);
+
+  const toggleLabel = !isComplete
+    ? (actionText && actionText !== "Thinking…" ? actionText.replace(/\.+$/, "") : "Analyzing")
+    : (filename ? `Analyzed ${filename}` : "Analyzed");
+
+  const copyReasoning = (e) => {
+    e.stopPropagation();
+    const textToCopy = textReasoning || steps.map((s) => `${s.title}${s.subtitle ? ` - ${s.subtitle}` : ""}`).join("\n");
+    if (!textToCopy) return;
+    navigator.clipboard?.writeText(textToCopy).then(() => {
+      setCopiedTrace(true);
+      setTimeout(() => setCopiedTrace(false), 1500);
+    }).catch(() => {});
+  };
+
   return (
-    <div className="chat-thinking-wrapper" style={{ margin: "4px 0 10px", width: "100%", maxWidth: "780px" }}>
-      {/* Sleek pill matching reference: [Icon] Label [Chevron] */}
+    <div className="chat-thinking-wrapper" style={{ margin: "2px 0 8px", width: "100%", maxWidth: "780px" }}>
+      {/* Minimal clean toggle matching reference: "Analyzed >" / "Analyzed v" */}
       <button
         type="button"
         onClick={() => setIsExpanded(!isExpanded)}
         style={{
           display: "inline-flex",
           alignItems: "center",
-          gap: "8px",
-          padding: "6px 14px",
-          borderRadius: "9999px",
-          background: "#121215",
-          border: "1px solid rgba(255, 255, 255, 0.08)",
-          color: "#9ca3af",
-          fontSize: "12px",
+          gap: "5px",
+          padding: "2px 0",
+          background: "transparent",
+          border: "none",
+          color: "rgba(255, 255, 255, 0.78)",
+          fontSize: "13px",
+          fontWeight: 500,
           fontFamily: "system-ui, -apple-system, sans-serif",
           cursor: "pointer",
-          transition: "all 0.15s ease",
-          boxShadow: "0 1px 4px rgba(0, 0, 0, 0.2)",
+          transition: "color 0.15s ease",
           userSelect: "none"
         }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.borderColor = "rgba(255, 255, 255, 0.18)";
-          e.currentTarget.style.color = "#e5e7eb";
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.borderColor = "rgba(255, 255, 255, 0.08)";
-          e.currentTarget.style.color = "#9ca3af";
-        }}
+        onMouseEnter={(e) => { e.currentTarget.style.color = "#ffffff"; }}
+        onMouseLeave={(e) => { e.currentTarget.style.color = "rgba(255, 255, 255, 0.78)"; }}
       >
-        <span style={{ display: "flex", alignItems: "center" }}>{icon}</span>
-        <span style={{ fontWeight: 500 }}>{label}</span>
+        <span>{toggleLabel}{formattedTime}</span>
         {!isComplete && (
           <LoaderCircle
-            size={11}
+            size={12}
             className="abyx-spin"
-            style={{ color: "var(--accent-orange, #ff4b1f)", marginLeft: "2px", flexShrink: 0 }}
+            style={{ color: "#38bdf8", marginLeft: "2px", flexShrink: 0 }}
           />
         )}
-        <ChevronDown
-          size={13}
-          style={{
-            transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
-            transition: "transform 0.2s ease",
-            color: "#6b7280",
-            marginLeft: "4px"
-          }}
-        />
+        {isExpanded ? (
+          <ChevronDown size={14} style={{ color: "rgba(255, 255, 255, 0.65)", marginTop: "1px" }} />
+        ) : (
+          <ChevronRight size={14} style={{ color: "rgba(255, 255, 255, 0.65)", marginTop: "1px" }} />
+        )}
       </button>
 
-      {/* Expanded Breakdown & Agent Activity Logs */}
+      {/* Expanded sleek dark container matching reference */}
       {isExpanded && (
         <div style={{
           marginTop: "8px",
-          borderRadius: "12px",
-          border: "1px solid rgba(255, 255, 255, 0.08)",
-          background: "#0c0c0f",
-          padding: "12px 14px",
-          boxShadow: "0 4px 20px rgba(0, 0, 0, 0.35)",
+          borderRadius: "14px",
+          border: "1px solid rgba(255, 255, 255, 0.09)",
+          background: "#0b0c10",
+          overflow: "hidden",
+          boxShadow: "0 8px 28px rgba(0, 0, 0, 0.45)",
           maxWidth: "760px"
         }}>
-          {/* Header */}
+          {/* Card Header */}
           <div style={{
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            marginBottom: "10px",
-            paddingBottom: "8px",
-            borderBottom: "1px solid rgba(255, 255, 255, 0.06)"
+            padding: "10px 14px",
+            borderBottom: "1px solid rgba(255, 255, 255, 0.06)",
+            background: "rgba(255, 255, 255, 0.02)"
           }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <Terminal size={12} style={{ color: "#38bdf8" }} />
-              <span style={{ fontSize: "11px", fontWeight: 700, letterSpacing: "0.5px", color: "#9ca3af", textTransform: "uppercase", fontFamily: "'JetBrains Mono', monospace" }}>
-                Agent Execution Trace
-              </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", fontWeight: 600, color: "#e5e7eb" }}>
+              <Code2 size={14} style={{ color: "rgba(255, 255, 255, 0.7)" }} />
+              <span>{filename ? filename : (isExecuting ? "Execution & Reasoning" : "Thinking & File Activity")}</span>
             </div>
-            <span style={{ fontSize: "11px", color: isComplete ? "#10b981" : "#38bdf8", fontWeight: 600 }}>
-              {isComplete ? "Completed" : "Executing..."}
-            </span>
+            <button
+              type="button"
+              onClick={copyReasoning}
+              title="Copy thinking trace"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                background: "transparent",
+                border: "none",
+                color: copiedTrace ? "#10b981" : "rgba(255, 255, 255, 0.55)",
+                cursor: "pointer",
+                padding: "2px 4px",
+                fontSize: "11px"
+              }}
+            >
+              {copiedTrace ? <Check size={13} /> : <Copy size={13} />}
+            </button>
           </div>
 
-          {/* Activity Steps */}
-          <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-            {steps.map((st, i) => (
-              <div key={i} style={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: "10px",
-                padding: "6px 0",
-                borderBottom: i < steps.length - 1 ? "1px solid rgba(255, 255, 255, 0.04)" : "none"
-              }}>
-                <div style={{ marginTop: "2px", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  {st.status === "done" ? (
-                    <CheckCircle size={14} style={{ color: "#10b981" }} />
-                  ) : st.status === "in_progress" ? (
-                    <LoaderCircle size={13} className="abyx-spin" style={{ color: "#38bdf8", flexShrink: 0 }} />
-                  ) : (
-                    <Circle size={14} style={{ color: "rgba(255, 255, 255, 0.2)" }} />
-                  )}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{
-                    fontSize: "12px",
-                    fontWeight: st.status === "in_progress" ? 600 : 500,
-                    color: st.status === "pending" ? "#6b7280" : "#f3f4f6",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between"
-                  }}>
-                    <span>{st.title}</span>
-                    {st.time && <span style={{ fontSize: "11px", color: "#6b7280", marginLeft: "8px" }}>{st.time}</span>}
-                  </div>
-                  {st.subtitle && (
-                    <div style={{ fontSize: "11px", color: "#9ca3af", marginTop: "1px" }}>
-                      {st.subtitle}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Full reasoning text content if present */}
-          {textReasoning && (
-            <div style={{ marginTop: "12px", paddingTop: "8px", borderTop: "1px solid rgba(255, 255, 255, 0.06)" }}>
-              <div style={{ fontSize: "10.5px", color: "#6b7280", fontWeight: 600, letterSpacing: "0.5px", textTransform: "uppercase", marginBottom: "4px" }}>
-                Model Reasoning Buffer
-              </div>
+          <div style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: "12px" }}>
+            {/* Reasoning Buffer */}
+            {textReasoning && (
               <div style={{
-                fontSize: "12px",
+                fontSize: "12.5px",
                 lineHeight: "1.6",
-                color: "rgba(255, 255, 255, 0.65)",
+                color: "rgba(255, 255, 255, 0.78)",
                 fontFamily: "'JetBrains Mono', Consolas, monospace",
                 whiteSpace: "pre-wrap",
                 wordBreak: "break-word",
-                maxHeight: "260px",
+                maxHeight: "280px",
                 overflowY: "auto"
               }}>
                 {textReasoning}
               </div>
-            </div>
-          )}
+            )}
+
+            {/* Changed Files / Execution Steps */}
+            {steps.length > 0 && (
+              <div style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "4px",
+                paddingTop: textReasoning ? "10px" : 0,
+                borderTop: textReasoning ? "1px solid rgba(255, 255, 255, 0.06)" : "none"
+              }}>
+                {steps.map((st, i) => (
+                  <div key={i} style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "8px",
+                    padding: "4px 0"
+                  }}>
+                    <div style={{ marginTop: "2px", display: "flex", alignItems: "center" }}>
+                      {st.status === "done" ? (
+                        <CheckCircle size={13} style={{ color: "#10b981" }} />
+                      ) : st.status === "in_progress" ? (
+                        <LoaderCircle size={12} className="abyx-spin" style={{ color: "#38bdf8", flexShrink: 0 }} />
+                      ) : (
+                        <Circle size={13} style={{ color: "rgba(255, 255, 255, 0.25)" }} />
+                      )}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{
+                        fontSize: "12px",
+                        fontWeight: 500,
+                        color: st.status === "pending" ? "#6b7280" : "#e5e7eb",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between"
+                      }}>
+                        <span>{st.title}</span>
+                        {st.time && <span style={{ fontSize: "11px", color: "#6b7280", marginLeft: "8px" }}>{st.time}</span>}
+                      </div>
+                      {st.subtitle && (
+                        <div style={{ fontSize: "11.5px", color: "#9ca3af", marginTop: "1px" }}>
+                          {st.subtitle}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -3103,132 +3124,6 @@ function TextChat({
               </div>
 
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {activeProject && (
-                  <button
-                    type="button"
-                    className="abyx-project-pill-btn"
-                    onClick={onOpenProjects || (() => setActiveTab("projects"))}
-                    title={`Active Project: ${activeProject.name}\nFolder: ${activeProject.path}\nClick to manage projects`}
-                  >
-                    <FolderKanban size={13} />
-                    <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {activeProject.name}
-                    </span>
-                    <span
-                      style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: "50%",
-                        background: activeProject.available ? "#22c55e" : "#ef4444"
-                      }}
-                    />
-                  </button>
-                )}
-                <div style={{ position: "relative" }}>
-                  <button
-                    type="button"
-                    className="chat-thread-btn"
-                    onClick={() => setShowExportMenu(!showExportMenu)}
-                    title="Export conversation"
-                    aria-label="Export conversation"
-                  >
-                    <Download size={15} />
-                  </button>
-                  {showExportMenu && (
-                    <div
-                      style={{
-                        position: "absolute",
-                        right: 0,
-                        top: "100%",
-                        marginTop: 4,
-                        background: "var(--md-sys-color-surface)",
-                        border: "1px solid var(--border-color)",
-                        borderRadius: "var(--md-shape-corner-small)",
-                        padding: 4,
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 2,
-                        minWidth: 160,
-                        zIndex: 150,
-                        boxShadow: "0 8px 24px rgba(0,0,0,0.3)"
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="chat-model-menu-item"
-                        style={{ padding: "6px 10px", fontSize: "0.8rem", textAlign: "left" }}
-                        onClick={(e) => {
-                          setShowExportMenu(false);
-                          onExportConversation?.(activeConversationId, "md", e);
-                        }}
-                      >
-                        Export as Markdown (.md)
-                      </button>
-                      <button
-                        type="button"
-                        className="chat-model-menu-item"
-                        style={{ padding: "6px 10px", fontSize: "0.8rem", textAlign: "left" }}
-                        onClick={(e) => {
-                          setShowExportMenu(false);
-                          onExportConversation?.(activeConversationId, "json", e);
-                        }}
-                      >
-                        Export as JSON (.json)
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Plan / Act Mode Pill */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMode = agentMode === "act" ? "plan" : "act";
-                    setAgentMode(nextMode);
-                    localStorage.setItem("abyx_agent_mode", nextMode);
-                  }}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    padding: "3px 10px",
-                    borderRadius: "12px",
-                    background: agentMode === "act" ? "rgba(56, 189, 248, 0.12)" : "rgba(168, 85, 247, 0.12)",
-                    border: `1px solid ${agentMode === "act" ? "rgba(56, 189, 248, 0.3)" : "rgba(168, 85, 247, 0.3)"}`,
-                    color: agentMode === "act" ? "#38bdf8" : "#c084fc",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    cursor: "pointer"
-                  }}
-                  title={agentMode === "act" ? "Act Mode: Autonomous tool execution enabled" : "Plan Mode: Architectural reasoning only"}
-                >
-                  {agentMode === "act" ? <Zap size={12} /> : <Brain size={12} />}
-                  <span>{agentMode === "act" ? "Act Mode" : "Plan Mode"}</span>
-                </button>
-
-                {/* Model & Harness Parameters Quick Drawer */}
-                <button
-                  type="button"
-                  onClick={() => setIsHarnessControlsOpen(true)}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    padding: "3px 10px",
-                    borderRadius: "12px",
-                    background: "rgba(255, 255, 255, 0.05)",
-                    border: "1px solid rgba(255, 255, 255, 0.12)",
-                    color: "rgba(255, 255, 255, 0.85)",
-                    fontSize: "11px",
-                    fontWeight: 600,
-                    cursor: "pointer"
-                  }}
-                  title="Configure context window, temperature, RoPE scaling, and agent loop depth"
-                >
-                  <Sliders size={12} />
-                  <span>Controls</span>
-                </button>
-
                 {(() => {
                   const strokeColor = contextPercent > 85 ? "#ef4444" : contextPercent > 70 ? "#f59e0b" : "var(--md-sys-color-primary, #38bdf8)";
                   return (

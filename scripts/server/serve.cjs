@@ -13,6 +13,9 @@ const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { detectModelKindCached } = require("./model-kind.cjs");
 const { validateLocalRequest, redactError, isLoopbackHost } = require("../../security/local_server_guard");
+const { detectIfMoe } = require("../../agent/moe_detector");
+const StrataAdapter = require("../../providers/strata_adapter");
+const strataAdapter = new StrataAdapter({ port: readPort(process.env.STRATA_PORT, 8080) });
 
 // Safe crash guards for unhandled network resets and rejections
 process.on("uncaughtException", (err) => {
@@ -3247,13 +3250,21 @@ async function killLlm() {
   const proc = llmProc;
   const procPort = PORT_LLM;
   llmProc = null;
+  strataAdapter.childProcess = null;
 
-  try { proc.kill("SIGTERM"); } catch (_) {}
+  try {
+    if (process.platform === "win32" && proc.pid) {
+      execSync(`taskkill /F /T /PID ${proc.pid}`, { stdio: "ignore", windowsHide: true });
+    } else {
+      proc.kill("SIGTERM");
+    }
+  } catch (_) {}
   const exitedAfterTerm = await waitForChildExit(proc, 2500);
   if (!exitedAfterTerm) {
     try { proc.kill("SIGKILL"); } catch (_) {}
     await waitForChildExit(proc, 2500);
   }
+  PORT_LLM = PREFERRED_LLM_PORT;
 
   const released = await waitForPortAvailable(procPort, 5000);
   if (!released) {
@@ -4740,6 +4751,46 @@ async function startLlm(settings = {}) {
   }
 
   const architecture = readGgufArchitecture(modelPath).toLowerCase();
+  const moeRouting = detectIfMoe({ model: filename, path: modelPath, architecture });
+  if (moeRouting.isMoe) {
+    console.log(`  [llm] ${moeRouting.engineLabel} Detected MoE model "${filename}" (${moeRouting.reason}). Starting Strata on port ${strataAdapter.port}...`);
+    await killBackend();
+    await killOpenVinoWorker();
+    await killLlm();
+    const strataReady = await strataAdapter.ensureServerRunning({
+      modelPath,
+      autoStart: true,
+      waitMs: 30000
+    });
+    if (strataReady.ok) {
+      PORT_LLM = strataAdapter.port;
+      llmProc = strataAdapter.childProcess || null;
+      llmReady = true;
+      llmError = null;
+      llmSettings = {
+        ...llmSettings,
+        model: filename,
+        contextSize: Math.max(512, Number(settings.contextSize) || 32768),
+        backendMode: "Strata (MoE Offload)",
+        backendBinary: "strata",
+        supportsThinking: true,
+        supportsVision: false,
+        visionMode: "none",
+        visionStatus: "Text-only MoE model"
+      };
+      updateLlmModelSettings(filename, {
+        lastBackendMode: llmSettings.backendMode,
+        lastBackendBinary: llmSettings.backendBinary,
+        lastSettings: {
+          contextSize: llmSettings.contextSize
+        }
+      });
+      console.log(`  [llm] ${moeRouting.engineLabel} Strata ready on http://127.0.0.1:${PORT_LLM}/v1 (32k MoE offload active).`);
+      return;
+    }
+    console.warn(`  [llm] Strata unavailable (${strataReady.error}). Falling back to llama.cpp...`);
+  }
+
   if (LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]) {
     throw new Error(`${filename}: ${LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]}`);
   }
