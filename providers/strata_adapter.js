@@ -27,9 +27,9 @@ class StrataAdapter extends BaseProviderAdapter {
     this.childProcess = null;
   }
 
-  buildLaunchCommand(modelPath, port = this.port, contextSize = 32768) {
+  buildLaunchCommand(modelPath, port = this.port) {
     const safePath = modelPath ? `"${modelPath}"` : '"<path-to-model>"';
-    return `${this.strataBin} launch --model-path ${safePath} --context ${contextSize} --no-tui --yes --restart --no-api-key --port ${port}`;
+    return `${this.strataBin} launch --model-path ${safePath} --port ${port} --no-tui`;
   }
 
   async testConnection({ baseUrl, signal } = {}) {
@@ -64,13 +64,13 @@ class StrataAdapter extends BaseProviderAdapter {
     }));
   }
 
-  async ensureServerRunning({ modelPath = null, baseUrl, autoStart = false, waitMs = 20000, contextSize = 32768 } = {}) {
+  async ensureServerRunning({ modelPath = null, baseUrl, autoStart = false, waitMs = 90000 } = {}) {
     const check = await this.testConnection({ baseUrl });
     if (check.ok) {
       return { ok: true, alreadyRunning: true, model: check.model };
     }
 
-    const launchCommand = this.buildLaunchCommand(modelPath, this.port, contextSize);
+    const launchCommand = this.buildLaunchCommand(modelPath, this.port);
     if (!autoStart || !modelPath) {
       return {
         ok: false,
@@ -80,30 +80,36 @@ class StrataAdapter extends BaseProviderAdapter {
     }
 
     try {
-      const args = [
-        'launch',
-        '--model-path', modelPath,
-        '--context', String(contextSize || 32768),
-        '--no-tui',
-        '--yes',
-        '--restart',
-        '--no-api-key',
-        '--port', String(this.port)
-      ];
-      this.childProcess = spawn(this.strataBin, args, {
-        detached: process.platform !== 'win32',
-        shell: process.platform === 'win32',
-        windowsHide: true,
-        stdio: 'ignore'
+      let exitedEarly = false;
+      let exitCode = null;
+      if (process.platform === 'win32') {
+        const quotedCmd = `${this.strataBin} launch --model-path "${modelPath}" --port ${this.port} --no-tui`;
+        this.childProcess = spawn(quotedCmd, [], {
+          shell: true,
+          windowsHide: true,
+          stdio: 'ignore'
+        });
+      } else {
+        this.childProcess = spawn(this.strataBin, ['launch', '--model-path', modelPath, '--port', String(this.port), '--no-tui'], {
+          detached: true,
+          stdio: 'ignore'
+        });
+        this.childProcess.unref?.();
+      }
+      this.childProcess.once('exit', (code) => {
+        exitedEarly = true;
+        exitCode = code;
       });
-      this.childProcess.unref?.();
 
       const deadline = Date.now() + waitMs;
       while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 500));
         const ready = await this.testConnection({ baseUrl });
         if (ready.ok) {
           return { ok: true, started: true, launchCommand, model: ready.model };
+        }
+        if (exitedEarly && exitCode !== 0) {
+          break;
         }
       }
       return {
