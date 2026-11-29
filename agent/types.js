@@ -9,13 +9,21 @@
  */
 
 const AgentRunStatus = {
+  CREATED: 'created',
+  QUEUED: 'queued',
   PENDING: 'pending',
+  PLANNING: 'planning',
   RUNNING: 'running',
   WAITING_APPROVAL: 'waiting_approval',
+  EXECUTING_TOOL: 'executing_tool',
+  WAITING_MODEL: 'waiting_model',
   PAUSED: 'paused',
+  CANCELLING: 'cancelling',
   COMPLETED: 'completed',
   FAILED: 'failed',
-  CANCELLED: 'cancelled'
+  CANCELLED: 'cancelled',
+  BLOCKED: 'blocked',
+  REQUIRES_VERIFICATION: 'requires_verification'
 };
 
 const StepStatus = {

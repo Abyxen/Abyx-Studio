@@ -372,7 +372,7 @@ class Orchestrator extends EventEmitter {
         verificationSteps: Array.isArray(requestedTask?.verificationSteps) ? requestedTask.verificationSteps : null
       };
       this.taskStore.clear(runId);
-      this.taskStore.createTask(singleTask, runId);
+      this.taskStore.createTask({ ...singleTask, runId });
       const res = await this.executeSingleTask(singleTask, { signal: effectiveSignal, onEvent, runId });
 
       const report = {
@@ -399,7 +399,7 @@ class Orchestrator extends EventEmitter {
 
     this.taskStore.clear(runId);
     const storedTasks = rawTasks.map(t => {
-      const task = this.taskStore.createTask(t, runId);
+      const task = this.taskStore.createTask({ ...t, runId });
       this.checkpointer.saveTask(task, runId);
       return task;
     });

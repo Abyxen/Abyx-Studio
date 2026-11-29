@@ -15,6 +15,7 @@ const GeminiAdapter = require('./gemini_adapter');
 const OllamaAdapter = require('./ollama_adapter');
 const LMStudioAdapter = require('./lmstudio_adapter');
 const CustomOpenAIAdapter = require('./custom_adapter');
+const StrataAdapter = require('./strata_adapter');
 const LocalRuntimeManager = require('./local_runtime_manager');
 
 const credentialStore = require('../security/credential_store');
@@ -29,6 +30,7 @@ class ProviderRegistry {
       gemini: new GeminiAdapter(),
       ollama: new OllamaAdapter(),
       lmstudio: new LMStudioAdapter(),
+      strata: new StrataAdapter(),
       custom: new CustomOpenAIAdapter()
     };
 

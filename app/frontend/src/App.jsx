@@ -12,12 +12,23 @@ const TextToSpeech = lazy(() => import("./components/TextToSpeech"));
 const VideoGenerator = lazy(() => import("./components/VideoGenerator"));
 const InsideBrowser = lazy(() => import("./components/InsideBrowser"));
 const HarnessManager = lazy(() => import("./components/HarnessManager"));
+const CommandCenter = lazy(() => import("./components/mission/CommandCenter"));
+const RunsView = lazy(() => import("./components/mission/RunsView"));
+const WorkspaceView = lazy(() => import("./components/mission/WorkspaceView"));
+const ModelsProvidersView = lazy(() => import("./components/mission/ModelsProvidersView"));
+const CapabilitiesView = lazy(() => import("./components/mission/CapabilitiesView"));
+const KnowledgeView = lazy(() => import("./components/mission/KnowledgeView"));
 import { cleanupCandidates, formatBytes, getCleanupCandidates, getDiagnostics, getHardwareSpecs, getHealth, getTelemetry, getBackendOptions, getBackendStatus, listGeneratedOutputs, listLlmConversations, saveLlmConversation, deleteLlmConversation, listSpeechTranscriptions, deleteSpeechTranscription, listTtsOutputs, deleteTtsOutput, getWorkspaces } from "./services/api";
 import "./App.css";
 
 // Screens live in the URL hash (#/chat, #/chat/<id>, #/images, ...) so a refresh
 // reopens the same screen and the browser's back/forward buttons work.
 const ROUTE_TO_TAB = {
+  "command-center": "command-center",
+  runs: "runs",
+  workspace: "workspace",
+  capabilities: "capabilities",
+  knowledge: "knowledge",
   chat: "chat",
   images: "generator",
   video: "video",
@@ -26,13 +37,19 @@ const ROUTE_TO_TAB = {
   models: "models",
   harness: "harness",
   agent: "harness",
-  skills: "harness",
+  skills: "capabilities",
   settings: "settings",
-  providers: "settings",
+  providers: "providers",
   projects: "settings",
   usage: "settings",
 };
 const TAB_TO_ROUTE = {
+  "command-center": "command-center",
+  runs: "runs",
+  workspace: "workspace",
+  providers: "providers",
+  capabilities: "capabilities",
+  knowledge: "knowledge",
   chat: "chat",
   generator: "images",
   video: "video",
@@ -101,6 +118,7 @@ function App() {
 
   // Navigation
   const [activeTab, setActiveTab] = useState(() => readRoute().tab);
+  const [activeMissionRunId, setActiveMissionRunId] = useState(null);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set([readRoute().tab, "chat"]));
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState(() => readRoute().section || localStorage.getItem("settings_active_section") || "appearance");
@@ -1036,6 +1054,48 @@ function App() {
             onOpenBrowser={handleOpenBrowser}
           />
         </div>
+
+        {visitedTabs.has("command-center") && (
+        <div style={{ display: activeTab === "command-center" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <CommandCenter
+            activeProject={activeProject}
+            onRunCreated={(runId) => {
+              setActiveMissionRunId(runId);
+              setActiveTab("runs");
+            }}
+          />
+        </div>
+        )}
+
+        {visitedTabs.has("runs") && (
+        <div style={{ display: activeTab === "runs" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <RunsView initialRunId={activeMissionRunId} />
+        </div>
+        )}
+
+        {visitedTabs.has("workspace") && (
+        <div style={{ display: activeTab === "workspace" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <WorkspaceView />
+        </div>
+        )}
+
+        {visitedTabs.has("providers") && (
+        <div style={{ display: activeTab === "providers" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <ModelsProvidersView />
+        </div>
+        )}
+
+        {visitedTabs.has("capabilities") && (
+        <div style={{ display: activeTab === "capabilities" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <CapabilitiesView />
+        </div>
+        )}
+
+        {visitedTabs.has("knowledge") && (
+        <div style={{ display: activeTab === "knowledge" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+          <KnowledgeView />
+        </div>
+        )}
 
         {visitedTabs.has("harness") && (
         <div style={{ display: activeTab === "harness" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>

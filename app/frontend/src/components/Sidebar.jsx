@@ -1,7 +1,8 @@
 import React, { memo, useMemo, useRef, useState, useEffect } from "react";
 import {
   Image, Film, Box, Mic, Settings, Trash2, AudioLines, SquarePen, PanelLeftClose,
-  Search, X, ChevronRight, Pin, Pencil, Download, Check, Cpu, Command
+  Search, X, ChevronRight, Pin, Pencil, Download, Check, Cpu, Command,
+  Activity, FolderGit2, Wrench, Brain, Server
 } from "lucide-react";
 import BrandMark from "./BrandMark";
 
@@ -321,10 +322,16 @@ function Sidebar({
   ]);
 
   const navItems = [
+    { tab: "command-center", label: "Command Center", Icon: Cpu },
+    { tab: "runs", label: "Runs", Icon: Activity },
+    { tab: "workspace", label: "Workspace", Icon: FolderGit2 },
+    { tab: "providers", label: "Models & Providers", Icon: Server },
+    { tab: "capabilities", label: "Capabilities", Icon: Wrench },
+    { tab: "knowledge", label: "Knowledge", Icon: Brain },
     { tab: "generator", label: "Images", Icon: Image },
     { tab: "speech", label: "Transcribe", Icon: Mic },
     { tab: "tts", label: "Voice", Icon: AudioLines },
-    { tab: "models", label: "Models", Icon: Box },
+    { tab: "models", label: "Local Models", Icon: Box },
   ];
 
   const isNewChatActive = activeTab === "chat" && !activeConversationId;

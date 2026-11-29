@@ -4,6 +4,8 @@ const { execFile } = require("child_process");
 
 // Agent & Harness modules
 const { createAgentEngine, PathGuard, PolicyEngine, ExecutionLogger } = require("../../agent");
+const EventStore = require("../../agent/event_store");
+const providerRegistry = require("../../providers/registry");
 const fileService = require("../../services/file_service");
 const universalFileGenerator = require("../../services/universal_file_generator");
 const browserService = require("../../services/browser_service");
@@ -20,6 +22,37 @@ try {
 
 // Runtime cache for agent engines per profile and workspace
 const agentRuntimes = new Map();
+const missionRuns = new Map();
+const idempotencyIndex = new Map();
+const runSubscribers = new Map();
+const missionEventStore = new EventStore();
+const providerHealthCache = new Map();
+
+const TERMINAL_RUN_STATUSES = new Set([
+  "completed", "failed", "cancelled", "blocked", "requires_verification"
+]);
+
+function emitMissionEvent(runId, type, data = {}) {
+  const entry = missionEventStore.append({ runId, type, data });
+  const subs = runSubscribers.get(runId);
+  if (subs && subs.size > 0) {
+    for (const fn of subs) {
+      try { fn(entry); } catch (_) {}
+    }
+  }
+  return entry;
+}
+
+function mapRuntimeEventToStatus(type) {
+  if (type === "session:created") return "running";
+  if (type === "turn:start") return "waiting_model";
+  if (type === "tool:call:requested" || type === "tool:call:executing") return "executing_tool";
+  if (type === "approval:requested") return "waiting_approval";
+  if (type === "session:completed") return "completed";
+  if (type === "session:cancelled") return "cancelled";
+  if (type === "session:error") return "failed";
+  return null;
+}
 
 function getAgentRuntime(workspaceService, profileId = "prof_default", aiProviders = null) {
   const workspace = workspaceService?.getActiveWorkspace?.();
@@ -61,6 +94,89 @@ async function handleHarnessRoutes(req, res, { workspaceService, aiProviders, db
   // ==========================================
   // 0. HARNESS RUNTIME & MODEL CONFIGURATION
   // ==========================================
+
+  // GET /api/providers/capabilities — Provider-neutral capability registry
+  if (req.method === "GET" && pathname === "/api/providers/capabilities") {
+    try {
+      const rawStatus = providerRegistry.getProviderStatusList(profileId);
+      const list = Array.isArray(rawStatus) ? rawStatus : (rawStatus?.providers || []);
+      const cards = list.map((p) => {
+        const cached = providerHealthCache.get(p.id) || null;
+        const isLocal = p.type === "local" || p.id === "ollama" || p.id === "lmstudio" || p.id === "strata";
+        const credentialState = !p.requiresApiKey
+          ? "not_required"
+          : (p.hasKey ? "configured" : "missing");
+        return {
+          id: p.id,
+          name: p.name,
+          endpoint: p.defaultBaseUrl || p.baseUrl || "",
+          classification: isLocal ? "local" : "cloud",
+          health: cached ? (cached.ok ? "healthy" : "degraded") : "unchecked",
+          lastCheck: cached?.checkedAt || null,
+          latencyMs: cached?.latencyMs ?? null,
+          lastError: cached?.error || null,
+          credentialState,
+          maskedKey: p.maskedKey || "",
+          contextWindow: p.contextWindow || 32768,
+          capabilities: {
+            text: true,
+            vision: p.id === "openai" || p.id === "anthropic" || p.id === "gemini" || p.id === "ollama",
+            audio: p.id === "openai" || p.id === "gemini",
+            tools: true,
+            json: true,
+            streaming: true,
+            reasoning: p.id === "anthropic" || p.id === "openai" || p.id === "gemini" || p.id === "strata" || p.id === "deepseek"
+          },
+          modalities: {
+            input: p.id === "openai" || p.id === "gemini" ? ["text", "image", "audio"] : (p.id === "anthropic" ? ["text", "image"] : ["text"]),
+            output: ["text"]
+          },
+          costMetadata: isLocal ? { mode: "local", promptPer1M: 0, completionPer1M: 0 } : { mode: "provider_dependent", promptPer1M: null, completionPer1M: null },
+          privacyNote: isLocal
+            ? "Local execution on this machine; prompts and files do not leave localhost."
+            : "Cloud API; prompts and attached context are transmitted to external provider servers.",
+          availability: p.isConfigured ? (cached?.ok === false ? "error" : "available") : "unconfigured",
+          models: cached?.models || []
+        };
+      });
+      return json(res, 200, { ok: true, providers: cards });
+    } catch (err) {
+      return json(res, 500, { ok: false, error: err.message });
+    }
+  }
+
+  // POST /api/providers/:id/test — Live provider connection & discovery check
+  if (req.method === "POST" && pathname.startsWith("/api/providers/") && pathname.endsWith("/test")) {
+    try {
+      const providerId = pathname.slice("/api/providers/".length, -"/test".length);
+      const body = await readJsonBody(req, res) || {};
+      const result = await providerRegistry.testProvider({
+        providerId,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        model: body.model,
+        profileId
+      });
+      const adapter = providerRegistry.getAdapter(providerId);
+      let discoveredModels = [];
+      if (result.ok && adapter && typeof adapter.listModels === "function") {
+        try {
+          discoveredModels = await adapter.listModels({ apiKey: body.apiKey, baseUrl: body.baseUrl });
+        } catch (_) {}
+      }
+      const entry = {
+        ok: Boolean(result.ok),
+        latencyMs: result.latencyMs ?? null,
+        error: result.error || null,
+        models: discoveredModels,
+        checkedAt: new Date().toISOString()
+      };
+      providerHealthCache.set(providerId, entry);
+      return json(res, 200, { ok: entry.ok, providerId, ...entry });
+    } catch (err) {
+      return json(res, 500, { ok: false, error: err.message });
+    }
+  }
 
   // GET /api/harness/runtime-config
   if (req.method === "GET" && pathname === "/api/harness/runtime-config") {
@@ -749,21 +865,295 @@ async function handleHarnessRoutes(req, res, { workspaceService, aiProviders, db
     }
   }
 
+  // POST /api/agent/runs — Canonical Mission Control Run Submission
+  if (req.method === "POST" && pathname === "/api/agent/runs") {
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return true;
+      const goal = typeof body.goal === "string" ? body.goal.trim() : (typeof body.task === "string" ? body.task.trim() : "");
+      if (!goal || goal.length > 20000) {
+        return json(res, 400, { ok: false, error: "Goal must contain 1 to 20000 characters" });
+      }
+
+      const idempotencyKey = typeof body.idempotencyKey === "string" && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim()
+        : null;
+      if (idempotencyKey && idempotencyIndex.has(idempotencyKey)) {
+        const existingId = idempotencyIndex.get(idempotencyKey);
+        const existingRun = missionRuns.get(existingId);
+        if (existingRun) {
+          return json(res, 200, { ok: true, deduplicated: true, runId: existingRun.id, run: existingRun });
+        }
+      }
+
+      const runtime = getAgentRuntime(workspaceService, profileId, aiProviders);
+      const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const mode = ["chat", "plan", "build", "research"].includes(body.mode) ? body.mode : "build";
+      const autonomy = ["read_only", "approval_required", "supervised_build"].includes(body.autonomy)
+        ? body.autonomy
+        : (mode === "plan" || mode === "chat" ? "read_only" : "approval_required");
+      const maxSteps = Math.min(Math.max(Number(body.maxSteps) || 15, 1), 40);
+      const timeoutMs = Math.min(Math.max(Number(body.timeoutMs) || 300000, 5000), 1800000);
+      const budgetUsd = body.budgetUsd !== undefined && body.budgetUsd !== null ? Number(body.budgetUsd) : null;
+      const modelStrategy = body.modelStrategy === "explicit" ? "explicit" : "auto";
+      const model = modelStrategy === "explicit" && typeof body.model === "string" && body.model.trim()
+        ? body.model.trim()
+        : "auto";
+      const planFirst = Boolean(body.planFirst || mode === "plan");
+      const acceptanceCriteria = Array.isArray(body.acceptanceCriteria)
+        ? body.acceptanceCriteria.filter(c => typeof c === "string" && c.trim())
+        : (typeof body.acceptanceCriteria === "string" && body.acceptanceCriteria.trim() ? [body.acceptanceCriteria.trim()] : []);
+      const attachedFiles = Array.isArray(body.attachedFiles) ? body.attachedFiles.slice(0, 25) : [];
+
+      const abortController = new AbortController();
+      const timeoutHandle = setTimeout(() => {
+        abortController.abort(new Error(`Run exceeded time limit (${timeoutMs}ms)`));
+      }, timeoutMs);
+
+      const runRecord = {
+        id: runId,
+        sessionId: runId,
+        workspaceId: body.workspaceId || workspaceService?.getActiveWorkspace?.()?.id || "default",
+        workspacePath: workspaceService?.getActiveWorkspace?.()?.path || universalFileGenerator.WORKSPACE_DIR,
+        goal,
+        mode,
+        autonomy,
+        modelStrategy,
+        requestedModel: model,
+        actualProvider: null,
+        actualModel: null,
+        fallbackReason: null,
+        maxSteps,
+        timeoutMs,
+        budgetUsd,
+        planFirst,
+        acceptanceCriteria,
+        attachedFiles,
+        status: "created",
+        paused: false,
+        pauseResolvers: [],
+        abortController,
+        steps: [],
+        toolCalls: [],
+        filesChanged: [],
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: null, costMode: "reported" },
+        verification: null,
+        error: null,
+        result: null,
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        completedAt: null
+      };
+
+      missionRuns.set(runId, runRecord);
+      if (idempotencyKey) idempotencyIndex.set(idempotencyKey, runId);
+      emitMissionEvent(runId, "run:created", { status: "created", goal, mode, autonomy, model });
+
+      // Async canonical execution
+      (async () => {
+        try {
+          runRecord.status = "queued";
+          emitMissionEvent(runId, "run:status", { status: "queued" });
+
+          if (runtime.policyEngine) {
+            runtime.policyEngine.setMode(autonomy === "read_only" || planFirst ? "plan" : "build");
+          }
+          runtime.runtimeController.maxSteps = maxSteps;
+
+          runRecord.status = planFirst ? "planning" : "running";
+          runRecord.startedAt = new Date().toISOString();
+          emitMissionEvent(runId, "run:status", { status: runRecord.status });
+
+          const systemNotes = [
+            `Execution Mode: ${mode} | Autonomy: ${autonomy}`,
+            acceptanceCriteria.length ? `Acceptance Criteria:\n${acceptanceCriteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}` : "",
+            attachedFiles.length ? `Attached Context Files:\n${attachedFiles.map(f => `- ${typeof f === "string" ? f : (f.path || f.name)}`).join("\n")}` : ""
+          ].filter(Boolean).join("\n\n");
+
+          const sessionRes = await runtime.runtimeController.runSession({
+            sessionId: runId,
+            goal,
+            model,
+            mode: autonomy === "read_only" || planFirst ? "plan" : "build",
+            systemPrompt: systemNotes || null,
+            signal: abortController.signal,
+            onEvent: (evtType, evtData = {}) => {
+              if (evtData.provider) runRecord.actualProvider = evtData.provider;
+              if (evtData.model) runRecord.actualModel = evtData.model;
+              if (evtData.fallbackReason) runRecord.fallbackReason = evtData.fallbackReason;
+              if (evtData.usage) {
+                runRecord.usage = {
+                  promptTokens: Number(evtData.usage.prompt_tokens || evtData.usage.promptTokens || runRecord.usage.promptTokens || 0),
+                  completionTokens: Number(evtData.usage.completion_tokens || evtData.usage.completionTokens || runRecord.usage.completionTokens || 0),
+                  totalTokens: Number(evtData.usage.total_tokens || evtData.usage.totalTokens || runRecord.usage.totalTokens || 0),
+                  costUsd: evtData.usage.costUsd ?? runRecord.usage.costUsd,
+                  costMode: evtData.usage.costMode || "reported"
+                };
+              }
+              const nextStatus = mapRuntimeEventToStatus(evtType);
+              if (nextStatus && !TERMINAL_RUN_STATUSES.has(runRecord.status) && !runRecord.paused) {
+                runRecord.status = nextStatus;
+              }
+              emitMissionEvent(runId, evtType, { ...evtData, status: runRecord.status });
+            }
+          });
+
+          clearTimeout(timeoutHandle);
+          runRecord.completedAt = new Date().toISOString();
+          runRecord.result = sessionRes.result || null;
+          if (abortController.signal.aborted) {
+            runRecord.status = "cancelled";
+            runRecord.error = abortController.signal.reason?.message || "Cancelled";
+            emitMissionEvent(runId, "run:cancelled", { status: "cancelled", reason: runRecord.error });
+          } else if (sessionRes.ok) {
+            runRecord.status = acceptanceCriteria.length > 0 && !runRecord.verification?.passed
+              ? "requires_verification"
+              : "completed";
+            emitMissionEvent(runId, "run:completed", {
+              status: runRecord.status,
+              result: runRecord.result,
+              turnsCount: sessionRes.turnsCount,
+              usage: runRecord.usage
+            });
+          } else {
+            runRecord.status = "failed";
+            runRecord.error = sessionRes.error || "Run failed";
+            emitMissionEvent(runId, "run:failed", { status: "failed", error: runRecord.error });
+          }
+        } catch (err) {
+          clearTimeout(timeoutHandle);
+          runRecord.completedAt = new Date().toISOString();
+          runRecord.status = abortController.signal.aborted ? "cancelled" : "failed";
+          runRecord.error = err.message;
+          emitMissionEvent(runId, runRecord.status === "cancelled" ? "run:cancelled" : "run:failed", {
+            status: runRecord.status,
+            error: err.message
+          });
+        }
+      })();
+
+      return json(res, 201, { ok: true, runId, status: runRecord.status, run: { ...runRecord, abortController: undefined, pauseResolvers: undefined } });
+    } catch (err) {
+      return json(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // GET /api/agent/runs/:id/events — SSE stream with Last-Event-ID / ?since= replay
+  if (req.method === "GET" && pathname.startsWith("/api/agent/runs/") && pathname.endsWith("/events")) {
+    const runId = pathname.slice("/api/agent/runs/".length, -"/events".length);
+    const sinceParam = Number(parsedUrl.searchParams.get("since") || req.headers["last-event-id"] || 0) || 0;
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      "Connection": "keep-alive",
+      "Cross-Origin-Resource-Policy": "same-origin"
+    });
+    res.flushHeaders?.();
+
+    const writeSse = (entry) => {
+      if (res.writableEnded) return;
+      res.write(`id: ${entry.sequence}\nevent: ${entry.type}\ndata: ${JSON.stringify(entry)}\n\n`);
+    };
+
+    const backlog = missionEventStore.query({ runId, sinceSequence: sinceParam });
+    for (const evt of backlog) writeSse(evt);
+
+    const runRecord = missionRuns.get(runId);
+    if (runRecord && TERMINAL_RUN_STATUSES.has(runRecord.status)) {
+      res.end();
+      return true;
+    }
+
+    if (!runSubscribers.has(runId)) runSubscribers.set(runId, new Set());
+    const subs = runSubscribers.get(runId);
+    const onEvt = (entry) => {
+      writeSse(entry);
+      if (TERMINAL_RUN_STATUSES.has(entry.data?.status) || entry.type === "run:completed" || entry.type === "run:failed" || entry.type === "run:cancelled") {
+        cleanup();
+        if (!res.writableEnded) res.end();
+      }
+    };
+    subs.add(onEvt);
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 15000);
+
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      subs.delete(onEvt);
+      if (subs.size === 0) runSubscribers.delete(runId);
+    };
+    res.on("close", cleanup);
+    return true;
+  }
+
+  // POST /api/agent/runs/:id/pause
+  if (req.method === "POST" && pathname.startsWith("/api/agent/runs/") && pathname.endsWith("/pause")) {
+    const runId = pathname.slice("/api/agent/runs/".length, -"/pause".length);
+    const runRecord = missionRuns.get(runId);
+    if (!runRecord) return json(res, 404, { ok: false, error: `Agent run "${runId}" not found` });
+    runRecord.paused = true;
+    runRecord.status = "paused";
+    emitMissionEvent(runId, "run:status", { status: "paused" });
+    return json(res, 200, { ok: true, runId, status: "paused" });
+  }
+
+  // POST /api/agent/runs/:id/resume
+  if (req.method === "POST" && pathname.startsWith("/api/agent/runs/") && pathname.endsWith("/resume")) {
+    const runId = pathname.slice("/api/agent/runs/".length, -"/resume".length);
+    const runRecord = missionRuns.get(runId);
+    if (!runRecord) return json(res, 404, { ok: false, error: `Agent run "${runId}" not found` });
+    runRecord.paused = false;
+    runRecord.status = "running";
+    emitMissionEvent(runId, "run:status", { status: "running" });
+    return json(res, 200, { ok: true, runId, status: "running" });
+  }
+
+  // POST /api/agent/runs/:id/cancel
+  if (req.method === "POST" && pathname.startsWith("/api/agent/runs/") && pathname.endsWith("/cancel")) {
+    const runId = pathname.slice("/api/agent/runs/".length, -"/cancel".length);
+    const body = await readJsonBody(req, res) || {};
+    const runtime = getAgentRuntime(workspaceService, profileId);
+    const runRecord = missionRuns.get(runId);
+    if (runRecord) {
+      runRecord.status = "cancelling";
+      emitMissionEvent(runId, "run:status", { status: "cancelling", reason: body.reason || "Cancelled by user" });
+      runRecord.abortController?.abort(new Error(body.reason || "Cancelled by user"));
+      runtime.runtimeController?.cancelSession?.(runId, body.reason || "Cancelled by user");
+      return json(res, 200, { ok: true, runId, status: "cancelling" });
+    }
+    const legacyRes = runtime.engine.cancelRun(runId, body.reason || "Cancelled by user");
+    return json(res, legacyRes.ok ? 200 : 404, legacyRes);
+  }
+
   // GET /api/agent/runs
   if (req.method === "GET" && pathname === "/api/agent/runs") {
     try {
       const runtime = getAgentRuntime(workspaceService, profileId);
-      const activeRuns = Array.from(runtime.engine.activeRuns.values()).map(({ run }) => ({
-        id: run.id,
-        sessionId: run.sessionId,
-        goal: run.goal,
-        status: run.status,
-        startTime: run.startTime,
-        stepsExecuted: run.stepsExecuted,
-        maxSteps: run.maxSteps,
-        timelineCount: run.timeline.length,
+      const missionList = Array.from(missionRuns.values()).map(r => ({
+        ...r,
+        abortController: undefined,
+        pauseResolvers: undefined
       }));
-      const recentHistory = ExecutionLogger.listRecentRuns(20);
+      const activeRuns = [
+        ...missionList.filter(r => !TERMINAL_RUN_STATUSES.has(r.status)),
+        ...Array.from(runtime.engine.activeRuns.values()).map(({ run }) => ({
+          id: run.id,
+          sessionId: run.sessionId,
+          goal: run.goal,
+          status: run.status,
+          startTime: run.startTime,
+          stepsExecuted: run.stepsExecuted,
+          maxSteps: run.maxSteps,
+          timelineCount: run.timeline.length,
+        }))
+      ];
+      const recentHistory = [
+        ...missionList.filter(r => TERMINAL_RUN_STATUSES.has(r.status)),
+        ...ExecutionLogger.listRecentRuns(20)
+      ];
       return json(res, 200, { ok: true, activeRuns, history: recentHistory });
     } catch (err) {
       return json(res, 500, { ok: false, error: err.message });
@@ -773,6 +1163,14 @@ async function handleHarnessRoutes(req, res, { workspaceService, aiProviders, db
   // GET /api/agent/runs/:id
   if (req.method === "GET" && pathname.startsWith("/api/agent/runs/")) {
     const runId = pathname.replace("/api/agent/runs/", "");
+    const missionRun = missionRuns.get(runId);
+    if (missionRun) {
+      const events = missionEventStore.query({ runId, sinceSequence: 0 });
+      return json(res, 200, {
+        ok: true,
+        run: { ...missionRun, abortController: undefined, pauseResolvers: undefined, events }
+      });
+    }
     const runtime = getAgentRuntime(workspaceService, profileId);
     const active = runtime.engine.activeRuns.get(runId);
     if (active) {
