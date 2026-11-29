@@ -1,5 +1,5 @@
 import React, { memo, useState, useRef, useEffect, useCallback } from "react";
-import { Sun, Moon, Palette, Check, PanelLeft, Power, Loader2 } from "lucide-react";
+import { Sun, Moon, Palette, Check, PanelLeft, Power, Loader2, Command } from "lucide-react";
 import { THEMES } from "../themes";
 import { getBackendStatus, getLlmStatus, stopServer, stopLlm } from "../services/api";
 import BrandMark from "./BrandMark";
@@ -16,9 +16,10 @@ function TopStatusBar({
   onToggleSidebar,
   onImageUnloaded,
   onTextUnloaded,
+  onOpenCommandPalette,
 }) {
   // What the server actually has loaded, polled; the screens' own state only knows what was picked
-  const [loaded, setLoaded] = useState({ image: null, text: null });
+  const [loaded, setLoaded] = useState({ image: null, text: null, textEngine: null });
   const [unloading, setUnloading] = useState(null);
 
   const refreshLoaded = useCallback(async () => {
@@ -26,9 +27,12 @@ function TopStatusBar({
       getBackendStatus().catch(() => null),
       getLlmStatus().catch(() => null),
     ]);
+    const modeStr = String(text?.settings?.backendMode || "");
+    const textEngine = modeStr.toLowerCase().includes("strata") ? "Strata" : (text?.ready ? "Llama" : null);
     setLoaded({
       image: image?.ready ? cleanModelName(image.settings?.model) || "Image model" : null,
       text: text?.ready ? cleanModelName(text.settings?.model) || "Chat model" : null,
+      textEngine,
     });
   }, []);
 
@@ -101,6 +105,11 @@ function TopStatusBar({
               <div className="status-indicator" />
               <span>{RUNTIME_LABELS[kind]}</span>
               <span className="status-pill-model" title={loaded[kind]}>{loaded[kind]}</span>
+              {kind === "text" && loaded.textEngine && (
+                <span style={{ fontSize: "10px", opacity: 0.72, padding: "1px 5px", borderRadius: "6px", background: "rgba(255,255,255,0.08)" }}>
+                  {loaded.textEngine}
+                </span>
+              )}
               <button
                 type="button"
                 className="status-pill-unload"
@@ -116,7 +125,20 @@ function TopStatusBar({
         )}
       </div>
 
-      <div className="telemetry-group" style={{ position: "relative" }}>
+      <div className="telemetry-group" style={{ position: "relative", display: "flex", alignItems: "center", gap: "6px" }}>
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            className="theme-toggle-btn"
+            onClick={onOpenCommandPalette}
+            aria-label="Command palette (Ctrl+K)"
+            title="Command palette (Ctrl+K)"
+            style={{ width: "auto", padding: "0 8px", gap: "5px", fontSize: "11px" }}
+          >
+            <Command size={13} />
+            <span style={{ opacity: 0.75 }}>Ctrl+K</span>
+          </button>
+        )}
         <button
           type="button"
           className="theme-toggle-btn"

@@ -1,16 +1,17 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Sidebar from "./components/Sidebar";
 import CommandPalette from "./components/CommandPalette";
 import TopStatusBar from "./components/TopStatusBar";
-import Generator from "./components/Generator";
-import ModelManager from "./components/ModelManager";
-import Settings from "./components/Settings";
 import TextChat from "./components/TextChat";
-import SpeechTranscriber from "./components/SpeechTranscriber";
-import TextToSpeech from "./components/TextToSpeech";
-import VideoGenerator from "./components/VideoGenerator";
-import InsideBrowser from "./components/InsideBrowser";
-import HarnessManager from "./components/HarnessManager";
+
+const Generator = lazy(() => import("./components/Generator"));
+const ModelManager = lazy(() => import("./components/ModelManager"));
+const Settings = lazy(() => import("./components/Settings"));
+const SpeechTranscriber = lazy(() => import("./components/SpeechTranscriber"));
+const TextToSpeech = lazy(() => import("./components/TextToSpeech"));
+const VideoGenerator = lazy(() => import("./components/VideoGenerator"));
+const InsideBrowser = lazy(() => import("./components/InsideBrowser"));
+const HarnessManager = lazy(() => import("./components/HarnessManager"));
 import { cleanupCandidates, formatBytes, getCleanupCandidates, getDiagnostics, getHardwareSpecs, getHealth, getTelemetry, getBackendOptions, getBackendStatus, listGeneratedOutputs, listLlmConversations, saveLlmConversation, deleteLlmConversation, listSpeechTranscriptions, deleteSpeechTranscription, listTtsOutputs, deleteTtsOutput, getWorkspaces } from "./services/api";
 import "./App.css";
 
@@ -100,8 +101,18 @@ function App() {
 
   // Navigation
   const [activeTab, setActiveTab] = useState(() => readRoute().tab);
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set([readRoute().tab, "chat"]));
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState(() => readRoute().section || localStorage.getItem("settings_active_section") || "appearance");
+
+  useEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -932,9 +943,12 @@ function App() {
           setTheme={setTheme}
           sidebarVisible={sidebarVisible}
           onToggleSidebar={toggleSidebar}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         />
         )}
 
+        <Suspense fallback={<div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", opacity: 0.6, fontSize: "13px" }}>Loading workspace…</div>}>
+        {visitedTabs.has("generator") && (
         <div style={{ display: activeTab === "generator" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <Generator
             homeSignal={imagesHomeSignal}
@@ -959,7 +973,9 @@ function App() {
             textSettings={textSettings}
           />
         </div>
+        )}
 
+        {visitedTabs.has("video") && (
         <div style={{ display: activeTab === "video" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <VideoGenerator
             homeSignal={videoHomeSignal}
@@ -970,7 +986,9 @@ function App() {
             onNavigateToModels={() => setActiveTab("models")}
           />
         </div>
+        )}
 
+        {visitedTabs.has("models") && (
         <div style={{ display: activeTab === "models" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <ModelManager
             activeModel={activeModel}
@@ -989,6 +1007,7 @@ function App() {
             textSettings={textSettings}
           />
         </div>
+        )}
 
         <div style={{ display: activeTab === "chat" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextChat
@@ -1018,6 +1037,7 @@ function App() {
           />
         </div>
 
+        {visitedTabs.has("harness") && (
         <div style={{ display: activeTab === "harness" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <HarnessManager
             showAlert={showAlert}
@@ -1025,7 +1045,9 @@ function App() {
             activeProject={activeProject}
           />
         </div>
+        )}
 
+        {visitedTabs.has("speech") && (
         <div style={{ display: activeTab === "speech" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <SpeechTranscriber
             showAlert={showAlert}
@@ -1036,7 +1058,9 @@ function App() {
             setSpeechSettings={setSpeechSettings}
           />
         </div>
+        )}
 
+        {visitedTabs.has("tts") && (
         <div style={{ display: activeTab === "tts" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextToSpeech
             showAlert={showAlert}
@@ -1049,7 +1073,9 @@ function App() {
             setTtsSettings={setTtsSettings}
           />
         </div>
+        )}
 
+        {visitedTabs.has("settings") && (
         <div style={{ display: activeTab === "settings" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <Settings
             initialSection={settingsSection}
@@ -1091,14 +1117,20 @@ function App() {
             setFontSize={setFontSize}
           />
         </div>
+        )}
+        </Suspense>
       </div>
 
-      <InsideBrowser
-        isOpen={browserOpen}
-        onClose={() => setBrowserOpen(false)}
-        initialUrl={browserUrl}
-        activeProject={activeProject}
-      />
+      {browserOpen && (
+        <Suspense fallback={null}>
+          <InsideBrowser
+            isOpen={browserOpen}
+            onClose={() => setBrowserOpen(false)}
+            initialUrl={browserUrl}
+            activeProject={activeProject}
+          />
+        </Suspense>
+      )}
 
       {dialog && (
         <div className="app-dialog-backdrop" role="presentation">
