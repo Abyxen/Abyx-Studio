@@ -2,7 +2,17 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
+
+function tryLoadTypeScript() {
+  try {
+    return require('typescript');
+  } catch (_) {
+    return null;
+  }
+}
 
 /**
  * LspTool - Advanced In-Process Code Diagnostics & Symbol Navigation
@@ -51,18 +61,98 @@ class LspTool {
             column: 1
           });
         }
-      } else if (['js', 'cjs', 'mjs'].includes(ext)) {
-        // Node VM compilation check
-        try {
-          new vm.Script(code, { filename: targetFile || 'anonymous.js' });
-        } catch (err) {
-          const lineMatch = err.stack ? err.stack.match(/:(\d+)(?::(\d+))?/) : null;
-          diagnostics.push({
-            severity: 'error',
-            message: err.message,
-            line: lineMatch ? parseInt(lineMatch[1], 10) : 1,
-            column: lineMatch && lineMatch[2] ? parseInt(lineMatch[2], 10) : 1
+      } else if (['ts', 'tsx', 'jsx'].includes(ext)) {
+        const ts = tryLoadTypeScript();
+        if (ts) {
+          const result = ts.transpileModule(code, {
+            fileName: targetFile || `file.${ext}`,
+            reportDiagnostics: true,
+            compilerOptions: { jsx: ts.JsxEmit.Preserve, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext }
           });
+          for (const d of (result.diagnostics || [])) {
+            const pos = d.file && typeof d.start === 'number'
+              ? d.file.getLineAndCharacterOfPosition(d.start)
+              : { line: 0, character: 0 };
+            diagnostics.push({
+              severity: d.category === ts.DiagnosticCategory.Warning ? 'warning' : 'error',
+              message: ts.flattenDiagnosticMessageText(d.messageText, '\n'),
+              line: pos.line + 1,
+              column: pos.character + 1
+            });
+          }
+        }
+      } else if (['js', 'cjs', 'mjs'].includes(ext)) {
+        const isEsm = ext === 'mjs' || /^\s*(import|export)\s/m.test(code);
+        if (isEsm) {
+          const ts = tryLoadTypeScript();
+          if (ts) {
+            const result = ts.transpileModule(code, {
+              fileName: targetFile || 'module.mjs',
+              reportDiagnostics: true,
+              compilerOptions: { allowJs: true, checkJs: false, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext }
+            });
+            for (const d of (result.diagnostics || [])) {
+              const pos = d.file && typeof d.start === 'number'
+                ? d.file.getLineAndCharacterOfPosition(d.start)
+                : { line: 0, character: 0 };
+              diagnostics.push({
+                severity: 'error',
+                message: ts.flattenDiagnosticMessageText(d.messageText, '\n'),
+                line: pos.line + 1,
+                column: pos.character + 1
+              });
+            }
+          } else {
+            // Use node --check on a temporary .mjs file so valid ES modules pass cleanly
+            const tmpFile = path.join(os.tmpdir(), `abyx_lsp_${Date.now()}_${Math.random().toString(36).slice(2)}.mjs`);
+            try {
+              fs.writeFileSync(tmpFile, code, 'utf8');
+              execFileSync(process.execPath, ['--check', tmpFile], { timeout: 5000, windowsHide: true, stdio: 'pipe' });
+            } catch (err) {
+              const stderr = String(err.stderr || err.message || '');
+              const lineMatch = stderr.match(/:(\d+)/);
+              diagnostics.push({
+                severity: 'error',
+                message: stderr.split('\n').slice(0, 4).join(' ').trim(),
+                line: lineMatch ? parseInt(lineMatch[1], 10) : 1,
+                column: 1
+              });
+            } finally {
+              try { fs.unlinkSync(tmpFile); } catch (_) {}
+            }
+          }
+        } else {
+          // Node VM compilation check for CommonJS / plain scripts
+          try {
+            new vm.Script(code, { filename: targetFile || 'anonymous.js' });
+          } catch (err) {
+            const lineMatch = err.stack ? err.stack.match(/:(\d+)(?::(\d+))?/) : null;
+            diagnostics.push({
+              severity: 'error',
+              message: err.message,
+              line: lineMatch ? parseInt(lineMatch[1], 10) : 1,
+              column: lineMatch && lineMatch[2] ? parseInt(lineMatch[2], 10) : 1
+            });
+          }
+        }
+      } else if (ext === 'py') {
+        const tmpPy = path.join(os.tmpdir(), `abyx_lsp_${Date.now()}_${Math.random().toString(36).slice(2)}.py`);
+        try {
+          fs.writeFileSync(tmpPy, code, 'utf8');
+          execFileSync('python', ['-m', 'py_compile', tmpPy], { timeout: 5000, windowsHide: true, stdio: 'pipe' });
+        } catch (err) {
+          if (err.code !== 'ENOENT') {
+            const stderr = String(err.stderr || err.message || '');
+            const lineMatch = stderr.match(/line\s+(\d+)/i);
+            diagnostics.push({
+              severity: 'error',
+              message: stderr.trim() || err.message,
+              line: lineMatch ? parseInt(lineMatch[1], 10) : 1,
+              column: 1
+            });
+          }
+        } finally {
+          try { fs.unlinkSync(tmpPy); } catch (_) {}
         }
       }
 
@@ -93,17 +183,31 @@ class LspTool {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         
-        // Classes
-        const classMatch = line.match(/^\s*(?:export\s+)?class\s+([A-Za-z0-9_$]+)/);
+        // Classes (JS/TS/Python)
+        const classMatch = line.match(/^\s*(?:export\s+(?:default\s+)?)?class\s+([A-Za-z0-9_$]+)/);
         if (classMatch) {
           symbols.push({ name: classMatch[1], kind: 'class', line: i + 1 });
           continue;
         }
 
-        // Functions
-        const fnMatch = line.match(/^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_$]+)/);
+        // Interfaces / Types (TS)
+        const tsTypeMatch = line.match(/^\s*(?:export\s+)?(interface|type)\s+([A-Za-z0-9_$]+)/);
+        if (tsTypeMatch) {
+          symbols.push({ name: tsTypeMatch[2], kind: tsTypeMatch[1], line: i + 1 });
+          continue;
+        }
+
+        // Functions (JS/TS/Python def)
+        const fnMatch = line.match(/^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+|def\s+)([A-Za-z0-9_$]+)/);
         if (fnMatch) {
           symbols.push({ name: fnMatch[1], kind: 'function', line: i + 1 });
+          continue;
+        }
+
+        // Arrow / const functions
+        const arrowMatch = line.match(/^\s*(?:export\s+)?const\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z0-9_$]+)\s*=>/);
+        if (arrowMatch) {
+          symbols.push({ name: arrowMatch[1], kind: 'function', line: i + 1 });
           continue;
         }
 

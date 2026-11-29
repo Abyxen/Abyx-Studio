@@ -2,6 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
 
 /**
  * ContextManager - Dynamic Context & Conversation Engine
@@ -24,8 +26,10 @@ class ContextManager {
     this.skillEngine = options.skillEngine || null;
     this.defaultContextLimit = options.defaultContextLimit || 8192;
     this.compactionThreshold = options.compactionThreshold || 0.75; // 75%
-    this.recentMessagesCount = options.recentMessagesCount || 4;
-    this.maxToolOutputChars = options.maxToolOutputChars || 600;
+    this.recentMessagesCount = options.recentMessagesCount || 6;
+    this.maxToolOutputChars = options.maxToolOutputChars || 6000;
+    this.spillToDisk = options.spillToDisk !== false;
+    this.spillDir = options.spillDir || path.join(this.workspaceRoot, '.abyx_scratch', 'tool_outputs');
 
     this.projectInstructionsCache = new Map();
   }
@@ -178,42 +182,94 @@ class ContextManager {
   }
 
   /**
-   * Filters and truncates excessive tool outputs to prevent context pollution
+   * Spill oversized tool output to a scratch file so the agent can page through it via read_file
+   */
+  _spillOutputToDisk(toolName, rawText) {
+    if (!this.spillToDisk || !rawText) return null;
+    const safeName = String(toolName || 'tool').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const fileName = `${safeName}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.log`;
+    const candidates = [this.spillDir, path.join(os.tmpdir(), 'abyx_tool_outputs')];
+
+    for (const dir of candidates) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const fullPath = path.join(dir, fileName);
+        fs.writeFileSync(fullPath, rawText, 'utf8');
+        return fullPath;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  _headTailPreview(text, maxChars) {
+    const budget = Math.max(300, maxChars - 120);
+    const headLen = Math.floor(budget * 0.45);
+    const tailLen = Math.floor(budget * 0.45);
+    const omitted = Math.max(0, text.length - headLen - tailLen);
+    if (omitted <= 0) return text;
+    return `${text.slice(0, headLen)}\n... [${omitted} chars omitted] ...\n${text.slice(-tailLen)}`;
+  }
+
+  /**
+   * Filters and truncates excessive tool outputs to prevent context pollution,
+   * spilling full output to disk for on-demand line-range inspection.
    */
   filterToolOutput(output, toolName = 'tool', maxChars = this.maxToolOutputChars) {
     if (!output) return output;
 
-    let outputStr = typeof output === 'string' ? output : JSON.stringify(output);
+    const outputStr = typeof output === 'string' ? output : JSON.stringify(output);
     if (outputStr.length <= maxChars) {
       return output;
     }
+
+    const rawText = typeof output === 'string'
+      ? output
+      : (typeof output.content === 'string'
+          ? output.content
+          : (typeof output.stdout === 'string' || typeof output.stderr === 'string')
+            ? `STDOUT:\n${output.stdout || ''}\nSTDERR:\n${output.stderr || ''}`
+            : JSON.stringify(output, null, 2));
+
+    const totalLines = rawText.split('\n').length;
+    const fullOutputPath = this._spillOutputToDisk(toolName, rawText);
+    const inlineBudget = Math.min(maxChars, 3000);
 
     // Preserve structural fields if JSON object
     if (typeof output === 'object' && output !== null) {
       const filtered = {
         ok: output.ok,
         _filtered: true,
-        _originalBytes: outputStr.length
+        _originalBytes: outputStr.length,
+        _totalLines: totalLines
       };
 
+      if (fullOutputPath) {
+        filtered.fullOutputPath = fullOutputPath;
+        filtered._pagingHint = 'Output truncated. Use read_file with startLine/endLine on fullOutputPath to inspect omitted sections.';
+      }
       if (output.path) filtered.path = output.path;
       if (output.error) filtered.error = output.error;
       if (output.count !== undefined) filtered.count = output.count;
       if (output.exitCode !== undefined) filtered.exitCode = output.exitCode;
 
       if (typeof output.content === 'string') {
-        filtered.preview = `${output.content.slice(0, 300)}... [${output.content.length - 300} chars truncated]`;
+        filtered.preview = this._headTailPreview(output.content, inlineBudget);
+      } else if (typeof output.stdout === 'string' || typeof output.stderr === 'string') {
+        if (output.stdout) filtered.stdoutPreview = this._headTailPreview(output.stdout, Math.floor(inlineBudget * 0.6));
+        if (output.stderr) filtered.stderrPreview = this._headTailPreview(output.stderr, Math.floor(inlineBudget * 0.4));
       } else if (Array.isArray(output.entries)) {
-        filtered.entriesPreview = output.entries.slice(0, 10);
+        filtered.entriesPreview = output.entries.slice(0, 30);
         filtered.totalEntries = output.entries.length;
       } else {
-        filtered.preview = `${outputStr.slice(0, 300)}... [${outputStr.length - 300} chars truncated]`;
+        filtered.preview = this._headTailPreview(outputStr, inlineBudget);
       }
 
       return filtered;
     }
 
-    return `[Filtered Observation from ${toolName} (${outputStr.length} chars). Preview: "${outputStr.slice(0, 300)}..." (truncated to protect context budget)]`;
+    const preview = this._headTailPreview(outputStr, inlineBudget);
+    const pathNote = fullOutputPath ? ` Full output (${totalLines} lines) saved to: ${fullOutputPath}` : '';
+    return `[Filtered Observation from ${toolName} (${outputStr.length} chars).${pathNote}\n${preview}]`;
   }
 
   /**

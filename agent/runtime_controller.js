@@ -6,6 +6,17 @@ const ModelAdapter = require('./model_adapter');
 const CancellationManager = require('./cancellation_manager');
 const EventNormalizer = require('./event_normalizer');
 const ContextManager = require('./context_manager');
+const { DoomLoopDetector } = require('../harness/control_flow');
+
+const READ_ONLY_TOOLS = new Set([
+  'read_file', 'list_directory', 'list_dir', 'search_files', 'grep_search',
+  'find_by_name', 'diagnostics', 'symbols', 'find_definition', 'find_references',
+  'search_living_memory', 'system_info', 'git_status', 'git_diff', 'git_log'
+]);
+
+const MUTATING_FILE_TOOLS = new Set([
+  'write_file', 'edit_file', 'create_file', 'replace_in_file', 'patch_file', 'append_file'
+]);
 
 /**
  * RuntimeController - Master Execution Controller for Unified Agent Sessions
@@ -27,6 +38,8 @@ class RuntimeController extends EventEmitter {
     toolGateway,
     policyEngine = null,
     logger = null,
+    lspTool = null,
+    verificationEngine = null,
     options = {}
   }) {
     super();
@@ -34,6 +47,8 @@ class RuntimeController extends EventEmitter {
     this.toolGateway = toolGateway;
     this.policyEngine = policyEngine;
     this.logger = logger;
+    this.lspTool = lspTool || toolGateway?.lspTool || null;
+    this.verificationEngine = verificationEngine || null;
     this.options = options;
 
     this.sessionManager = new SessionManager(options);
@@ -41,10 +56,13 @@ class RuntimeController extends EventEmitter {
 
     this.maxSteps = options.maxSteps || 15;
     this.contextWindowLimit = options.contextWindowLimit || 8192;
+    this.verifyOnComplete = options.verifyOnComplete !== false;
 
     this.contextManager = new ContextManager({
       workspaceRoot: options.workspaceRoot || process.cwd(),
       sharedMemory: options.sharedMemory || null,
+      memoryManager: options.memoryManager || null,
+      skillEngine: options.skillEngine || null,
       defaultContextLimit: this.contextWindowLimit,
       compactionThreshold: options.compactionThreshold || 0.75
     });
@@ -129,6 +147,9 @@ class RuntimeController extends EventEmitter {
     let stepCount = 0;
     let completed = false;
     let finalAnswer = null;
+    const doomDetector = new DoomLoopDetector(10, 3);
+    const mutatedFiles = new Set();
+    let verificationRetries = 0;
 
     try {
       while (stepCount < this.maxSteps && !completed) {
@@ -187,25 +208,44 @@ class RuntimeController extends EventEmitter {
             tool_calls: toolCalls
           });
 
-          for (const call of toolCalls) {
-            const toolName = call.function ? call.function.name : call.name;
-            const toolArgs = this.parseToolArguments(call.function?.arguments || call.args);
+          const parsedCalls = toolCalls.map((call) => ({
+            call,
+            toolName: call.function ? call.function.name : call.name,
+            toolArgs: this.parseToolArguments(call.function?.arguments || call.args)
+          }));
 
+          const runSingleCall = async ({ call, toolName, toolArgs }) => {
             emitEvent('tool:call:requested', { step: stepCount, callId: call.id, tool: toolName, args: toolArgs });
 
             let rawToolResult;
+            let exitCode = 0;
             try {
               rawToolResult = await this.toolGateway.execute(toolName, toolArgs, {
                 sessionId: session.id,
                 step: stepCount,
                 callId: call.id
               });
+              if (rawToolResult && rawToolResult.ok === false) exitCode = 1;
             } catch (toolErr) {
               // Error Recovery: Record error as observation so model can adapt
               rawToolResult = { ok: false, error: toolErr.message };
+              exitCode = 1;
             }
 
-            // Filter tool output to protect context budget
+            if (exitCode === 0 && MUTATING_FILE_TOOLS.has(toolName) && (toolArgs.path || toolArgs.filePath)) {
+              mutatedFiles.add(toolArgs.path || toolArgs.filePath);
+            }
+
+            const loopCheck = doomDetector.recordAndCheck(toolName, toolArgs, exitCode);
+            if (loopCheck.isLoop) {
+              emitEvent('doom_loop:detected', { step: stepCount, tool: toolName, reason: loopCheck.reason });
+              rawToolResult = {
+                ...(typeof rawToolResult === 'object' && rawToolResult !== null ? rawToolResult : { result: rawToolResult }),
+                _doomLoopWarning: `${loopCheck.reason} Change your approach or report the blocker instead of repeating the same call.`
+              };
+            }
+
+            // Filter tool output to protect context budget (with spill-to-disk paging)
             const filteredResult = this.contextManager.filterToolOutput(rawToolResult, toolName);
 
             emitEvent('tool:call:result', {
@@ -215,6 +255,22 @@ class RuntimeController extends EventEmitter {
               result: filteredResult
             });
 
+            return { call, toolName, toolArgs, rawToolResult, filteredResult };
+          };
+
+          // Execute independent read-only tool calls in parallel; serialize mutating calls
+          const allReadOnly = parsedCalls.length > 1 && parsedCalls.every((c) => READ_ONLY_TOOLS.has(c.toolName));
+          const executed = allReadOnly
+            ? await Promise.all(parsedCalls.map(runSingleCall))
+            : await (async () => {
+                const results = [];
+                for (const item of parsedCalls) {
+                  results.push(await runSingleCall(item));
+                }
+                return results;
+              })();
+
+          for (const { call, toolName, toolArgs, rawToolResult, filteredResult } of executed) {
             // Ephemeral message array receives filtered observation
             session.messages.push({
               role: 'tool',
@@ -233,7 +289,38 @@ class RuntimeController extends EventEmitter {
               filtered: filteredResult !== rawToolResult
             });
           }
+
+          this.sessionManager.saveSession(session);
         } else {
+          // Post-edit verification gate before accepting completion
+          if (this.verifyOnComplete && mutatedFiles.size > 0 && this.lspTool && verificationRetries < 2 && stepCount < this.maxSteps) {
+            const diagFailures = [];
+            for (const filePath of mutatedFiles) {
+              try {
+                const diag = await this.lspTool.diagnostics({ path: filePath });
+                if (diag && diag.valid === false && Array.isArray(diag.diagnostics) && diag.diagnostics.length > 0) {
+                  diagFailures.push({ filePath, diagnostics: diag.diagnostics });
+                }
+              } catch (_) {}
+            }
+
+            if (diagFailures.length > 0) {
+              verificationRetries++;
+              emitEvent('verification:failed', { step: stepCount, failures: diagFailures });
+              session.messages.push({
+                role: 'assistant',
+                content: message.content || ''
+              });
+              session.messages.push({
+                role: 'user',
+                content: `[HARNESS VERIFICATION GATE] Syntax/diagnostic errors were detected in modified files. Fix these errors before finishing:\n${JSON.stringify(diagFailures, null, 2)}`
+              });
+              this.sessionManager.saveSession(session);
+              continue;
+            }
+            emitEvent('verification:passed', { step: stepCount, filesChecked: Array.from(mutatedFiles) });
+          }
+
           // Model completed answer
           finalAnswer = (message.content && message.content.trim()) || (message.reasoning_content && message.reasoning_content.trim()) || 'Task completed';
           completed = true;
@@ -299,6 +386,10 @@ class RuntimeController extends EventEmitter {
 
   branchSession(parentSessionId, options = {}) {
     return this.sessionManager.branchSession(parentSessionId, options);
+  }
+
+  resumeSession(sessionId, options = {}) {
+    return this.runSession({ ...options, sessionId });
   }
 }
 

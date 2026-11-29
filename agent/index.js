@@ -93,7 +93,9 @@ function createAgentEngine(options = {}) {
     toolGateway,
     policyEngine,
     logger,
+    lspTool: toolGateway.lspTool,
     options: {
+      workspaceRoot,
       maxSteps: options.maxSteps || 15
     }
   });
@@ -150,6 +152,9 @@ function createAgentEngine(options = {}) {
   // The orchestrator owns scheduling; verification remains an independent
   // service and is injected explicitly so task reports cannot self-certify.
   orchestrator.verificationEngine = verificationEngine;
+  runtimeController.verificationEngine = verificationEngine;
+  runtimeController.contextManager.memoryManager = memoryManager;
+  runtimeController.contextManager.skillEngine = skillEngine;
 
   const reviewerAgent = options.reviewerAgent || new ReviewerAgent({
     workspaceRoot,

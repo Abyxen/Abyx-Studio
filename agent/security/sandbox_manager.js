@@ -1,6 +1,7 @@
 'use strict';
 
-const { exec } = require('node:child_process');
+const { exec, execFile } = require('node:child_process');
+const path = require('node:path');
 
 /**
  * SandboxManager - Execution Sandbox Engine with Docker WSL2 Backend & Restricted Process Mode
@@ -19,9 +20,14 @@ class SandboxManager {
     this.preferredMode = options.preferredMode || 'auto'; // 'auto' | 'docker' | 'restricted_process'
     this.defaultImage = options.defaultImage || 'node:22-alpine';
     this.dockerTimeoutMs = options.dockerTimeoutMs || 60000;
+    this.memoryLimit = options.memoryLimit || '2g';
+    this.cpuLimit = options.cpuLimit || '2';
+    this.pidsLimit = options.pidsLimit || 256;
+    this.networkMode = options.networkMode || 'none'; // 'none' | 'bridge'
 
     this._dockerAvailable = null;
     this._wsl2Available = null;
+    this.sessionContainers = new Map(); // sessionId -> containerName
   }
 
   /**
@@ -84,8 +90,12 @@ class SandboxManager {
         containerBoundary: activeMode === 'docker_container',
         sanitizedEnvironment: true,
         pathContainment: true,
-        processTreeCancellation: true
-      }
+        processTreeCancellation: true,
+        resourceCaps: activeMode === 'docker_container'
+          ? { memory: this.memoryLimit, cpus: this.cpuLimit, pidsLimit: this.pidsLimit, network: this.networkMode }
+          : null
+      },
+      persistentContainers: this.sessionContainers.size
     };
   }
 
@@ -120,16 +130,73 @@ class SandboxManager {
     return sanitized;
   }
 
+  _containerWorkdir(cwd = '.') {
+    const resolved = path.isAbsolute(cwd) ? path.resolve(cwd) : path.resolve(this.workspaceRoot, cwd);
+    const rel = path.relative(this.workspaceRoot, resolved);
+    if (!rel || rel === '.' || rel.startsWith('..')) return '/workspace';
+    return `/workspace/${rel.replace(/\\/g, '/')}`;
+  }
+
+  async ensureSessionContainer(sessionId) {
+    const safeId = String(sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (this.sessionContainers.has(safeId)) {
+      return this.sessionContainers.get(safeId);
+    }
+    const containerName = `abyx_sandbox_${safeId}_${Date.now()}`;
+    const args = [
+      'run', '-d', '--rm',
+      '--name', containerName,
+      '--memory', this.memoryLimit,
+      '--cpus', String(this.cpuLimit),
+      '--pids-limit', String(this.pidsLimit),
+      '--network', this.networkMode,
+      '-v', `${this.workspaceRoot}:/workspace`,
+      '-w', '/workspace',
+      this.defaultImage,
+      'sh', '-c', 'while true; do sleep 60; done'
+    ];
+    await new Promise((resolve, reject) => {
+      execFile('docker', args, { timeout: 15000, windowsHide: true }, (err) => {
+        if (err) return reject(err);
+        resolve();
+      });
+    });
+    this.sessionContainers.set(safeId, containerName);
+    return containerName;
+  }
+
+  async stopSessionContainer(sessionId) {
+    const safeId = String(sessionId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const containerName = this.sessionContainers.get(safeId);
+    if (!containerName) return { ok: true, stopped: false };
+    this.sessionContainers.delete(safeId);
+    return new Promise((resolve) => {
+      execFile('docker', ['rm', '-f', containerName], { timeout: 8000, windowsHide: true }, (err) => {
+        resolve({ ok: !err, stopped: !err, containerName });
+      });
+    });
+  }
+
   /**
    * Execute command in appropriate sandbox tier
    */
-  async executeCommand({ command, cwd = '.', timeout = 45000, terminalTool }) {
+  async executeCommand({ command, cwd = '.', timeout = 45000, sessionId = null, onOutput = null, terminalTool }) {
     const status = await this.getStatus();
 
     if (status.activeMode === 'docker_container') {
-      // Execute inside container via docker run
-      const containerCmd = `docker run --rm -v "${this.workspaceRoot}:/workspace" -w /workspace ${this.defaultImage} sh -c "${command.replace(/"/g, '\\"')}"`;
-      return terminalTool.runCommand({ command: containerCmd, cwd, timeout });
+      const workdir = this._containerWorkdir(cwd);
+      const escapedCmd = command.replace(/"/g, '\\"');
+      if (sessionId) {
+        try {
+          const containerName = await this.ensureSessionContainer(sessionId);
+          const execCmd = `docker exec -w "${workdir}" ${containerName} sh -c "${escapedCmd}"`;
+          return terminalTool.runCommand({ command: execCmd, cwd, timeout, onOutput });
+        } catch (_) {
+          // Fall back to ephemeral container if persistent container fails to start
+        }
+      }
+      const containerCmd = `docker run --rm --memory ${this.memoryLimit} --cpus ${this.cpuLimit} --pids-limit ${this.pidsLimit} --network ${this.networkMode} -v "${this.workspaceRoot}:/workspace" -w "${workdir}" ${this.defaultImage} sh -c "${escapedCmd}"`;
+      return terminalTool.runCommand({ command: containerCmd, cwd, timeout, onOutput });
     }
 
     // Restricted process mode with environment scrubbing
@@ -138,7 +205,8 @@ class SandboxManager {
       command,
       cwd,
       timeout,
-      env: sanitizedEnv
+      env: sanitizedEnv,
+      onOutput
     });
   }
 }
