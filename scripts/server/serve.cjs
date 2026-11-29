@@ -7294,7 +7294,7 @@ async function planWebSearchQuery(messages) {
   if (!recent) return null;
   try {
     const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, {
-      model: llmSettings.model || "local-model",
+      model: getServedLlmModelId(),
       messages: [
         {
           role: "system",
@@ -8050,13 +8050,22 @@ async function augmentMessagesWithWebSearch(messages, body) {
   };
 }
 
+function getServedLlmModelId() {
+  const raw = llmSettings.model || "local-model";
+  if (llmSettings.backendBinary === "strata") {
+    const base = path.basename(raw);
+    return base.toLowerCase().endsWith(".gguf") ? base.slice(0, -5).toLowerCase() : base.toLowerCase();
+  }
+  return raw;
+}
+
 async function doLlmChat(req, res, body, retryCount = 0, routedModelInfo = null) {
   try {
     const isStream = body.stream === true;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const webAugmentation = await augmentMessagesWithWebSearch(rawMessages, body);
     const requestData = JSON.stringify({
-      model: llmSettings.model || "local-model",
+      model: getServedLlmModelId(),
       messages: webAugmentation.messages,
       temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.7,
       max_tokens: Math.max(1, Math.min(131072, Number(body.max_tokens) || Number(body.maxTokens) || 32768)),
@@ -8303,7 +8312,7 @@ async function benchmarkLlmBackend(model, backend, baseSettings = {}) {
   }, backend);
 
   const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, {
-    model: llmSettings.model || "local-model",
+    model: getServedLlmModelId(),
     messages: [
       { role: "system", content: "You are a concise local benchmark assistant." },
       { role: "user", content: prompt },
