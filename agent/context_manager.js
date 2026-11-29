@@ -57,6 +57,33 @@ class ContextManager {
   }
 
   /**
+   * Queries llama-server's /tokenize endpoint for exact token counts when available,
+   * falling back cleanly to estimateTokens().
+   */
+  async countTokensExact(textOrMessages, localBaseUrl = 'http://127.0.0.1:10086') {
+    const content = typeof textOrMessages === 'string'
+      ? textOrMessages
+      : JSON.stringify(textOrMessages || '');
+    if (!content) return 0;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      const res = await fetch(`${localBaseUrl}/tokenize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.tokens)) return data.tokens.length;
+      }
+    } catch (_) {}
+    return this.estimateTokens(textOrMessages);
+  }
+
+  /**
    * Calculates context token budget allocation
    */
   calculateBudget({
@@ -291,28 +318,45 @@ class ContextManager {
     const olderTurns = conversationMessages.slice(0, -this.recentMessagesCount);
     const recentTurns = conversationMessages.slice(-this.recentMessagesCount);
 
-    // Summarize older turns
+    // Summarize older turns with touched files, errors, and key actions
     let userGoal = '';
     const actionsTaken = [];
+    const touchedFiles = new Set();
+    const errorsSeen = [];
 
     for (const msg of olderTurns) {
       if (msg.role === 'user' && !userGoal) {
         userGoal = msg.content;
       } else if (msg.role === 'assistant' && msg.tool_calls) {
         msg.tool_calls.forEach(tc => {
-          actionsTaken.push(`Called ${tc.function?.name || tc.name}`);
+          const fnName = tc.function?.name || tc.name;
+          let argsPreview = '';
+          try {
+            const parsedArgs = typeof tc.function?.arguments === 'string' ? JSON.parse(tc.function.arguments) : (tc.args || {});
+            const target = parsedArgs.path || parsedArgs.filePath || parsedArgs.command;
+            if (target) {
+              if (parsedArgs.path || parsedArgs.filePath) touchedFiles.add(String(target));
+              argsPreview = ` (${String(target).slice(0, 60)})`;
+            }
+          } catch (_) {}
+          actionsTaken.push(`Called ${fnName}${argsPreview}`);
         });
       } else if (msg.role === 'assistant' && msg.content) {
-        actionsTaken.push(`Assistant: ${msg.content.slice(0, 100)}...`);
+        actionsTaken.push(`Assistant: ${msg.content.slice(0, 140).replace(/\n+/g, ' ')}`);
       } else if (msg.role === 'tool') {
-        actionsTaken.push(`Tool ${msg.name || ''} completed`);
+        const raw = typeof msg.content === 'string' ? msg.content : '';
+        if (raw.includes('"ok":false') || raw.includes('"error"')) {
+          errorsSeen.push(`${msg.name || 'tool'}: ${raw.slice(0, 120)}`);
+        }
       }
     }
 
+    const filesLine = touchedFiles.size > 0 ? `\n- Files Referenced/Modified: ${Array.from(touchedFiles).slice(-12).join(', ')}` : '';
+    const errorsLine = errorsSeen.length > 0 ? `\n- Recent Errors Observed:\n${errorsSeen.slice(-4).map(e => `  ! ${e}`).join('\n')}` : '';
     const summaryContent = `[CONVERSATION CHECKPOINT SUMMARY]:
-- Original User Goal: ${userGoal || 'User Task'}
+- Original User Goal: ${userGoal || 'User Task'}${filesLine}${errorsLine}
 - Historical Progress (${olderTurns.length} turns compacted):
-${actionsTaken.slice(-6).map(a => `  * ${a}`).join('\n')}
+${actionsTaken.slice(-8).map(a => `  * ${a}`).join('\n')}
 (End of summary. Recent messages follow verbatim)`;
 
     const compacted = [

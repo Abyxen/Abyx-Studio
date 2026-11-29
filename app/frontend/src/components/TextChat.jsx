@@ -3372,6 +3372,11 @@ function TextChat({
 
                         {message.role === "assistant" && message.generationStats && !message.error && (
                           <div className="chat-generation-stats" style={{ border: "none", background: "transparent", padding: 0 }}>
+                            {!isComplete && message.generationStats.tokens > 0 && (
+                              <span style={{ opacity: 0.85, fontVariantNumeric: "tabular-nums" }}>
+                                {(Number(message.generationStats.tokensPerSecond) || 0).toFixed(1)} tok/s · {message.generationStats.tokens} tokens
+                              </span>
+                            )}
                             {isComplete && (
                               <>
                                 {message.routedModel && (
@@ -3380,7 +3385,7 @@ function TextChat({
                                     {message.routedModel.selectedModelName || message.routedModel.selectedModel} ({message.routedModel.providerName || "Cloud"}) ·
                                   </span>
                                 )}
-                                {(message.model || message.generationStats.model || status.settings?.model || "AbyxV2 9B").replace(/\.gguf$/i, "")} · {formatGenerationTime(message.generationStats.seconds)} · {message.generationStats.tokens} tokens
+                                {(message.model || message.generationStats.model || status.settings?.model || "AbyxV2 9B").replace(/\.gguf$/i, "")} · {formatGenerationTime(message.generationStats.seconds)} · {message.generationStats.tokens} tokens · {(Number(message.generationStats.tokensPerSecond) || 0).toFixed(1)} tok/s
                               </>
                             )}
                           </div>

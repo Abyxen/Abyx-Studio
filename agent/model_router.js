@@ -325,14 +325,15 @@ class ModelRouter {
   /**
    * Execute chat completion on local llama-server via serialized hardware queue
    */
-  async _callLocalEndpoint({ model, messages, temperature, maxTokens, seed, tools, signal, onChunk }) {
+  async _callLocalEndpoint({ model, messages, temperature, maxTokens, seed, tools, signal, onChunk, stream }) {
     return this.localQueue.run(() => {
+      const useStreaming = typeof onChunk === 'function' && stream !== false;
       const payload = {
         model,
         messages,
         temperature,
         max_tokens: maxTokens,
-        stream: false
+        stream: useStreaming
       };
 
       if (seed !== undefined) {
@@ -356,12 +357,77 @@ class ModelRouter {
           },
           timeout: this.timeoutMs
         }, (res) => {
+          if (useStreaming && res.statusCode === 200) {
+            let sseBuffer = '';
+            let fullContent = '';
+            let fullReasoning = '';
+            const toolCallMap = new Map();
+            let finishReason = 'stop';
+            let responseModel = model;
+            let usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+            let timings = null;
+
+            res.on('data', (chunk) => {
+              sseBuffer += chunk.toString();
+              const lines = sseBuffer.split('\n');
+              sseBuffer = lines.pop() || '';
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith('data:')) continue;
+                const dataStr = line.slice(5).trim();
+                if (dataStr === '[DONE]') continue;
+                try {
+                  const evt = JSON.parse(dataStr);
+                  if (evt.model) responseModel = evt.model;
+                  if (evt.usage) usage = evt.usage;
+                  if (evt.timings) timings = evt.timings;
+                  const ch = evt.choices?.[0];
+                  if (!ch) continue;
+                  if (ch.finish_reason) finishReason = ch.finish_reason;
+                  const delta = ch.delta || {};
+                  if (delta.content) {
+                    fullContent += delta.content;
+                    try { onChunk(delta.content, { type: 'content' }); } catch (_) {}
+                  }
+                  if (delta.reasoning_content) {
+                    fullReasoning += delta.reasoning_content;
+                    try { onChunk('', { type: 'reasoning', reasoning: delta.reasoning_content }); } catch (_) {}
+                  }
+                  if (Array.isArray(delta.tool_calls)) {
+                    for (const tc of delta.tool_calls) {
+                      const idx = tc.index ?? 0;
+                      const prev = toolCallMap.get(idx) || { id: tc.id || `call_${idx}`, type: 'function', function: { name: '', arguments: '' } };
+                      if (tc.id) prev.id = tc.id;
+                      if (tc.function?.name) prev.function.name += tc.function.name;
+                      if (tc.function?.arguments) prev.function.arguments += tc.function.arguments;
+                      toolCallMap.set(idx, prev);
+                    }
+                  }
+                } catch (_) {}
+              }
+            });
+
+            res.on('end', () => {
+              if (aborted) return;
+              const toolCalls = Array.from(toolCallMap.entries()).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+              let content = fullContent.trim();
+              const reasoning = fullReasoning.trim();
+              if (!content && reasoning) {
+                const jsonMatch = reasoning.match(/```json\s*([\s\S]*?)\s*```/) || reasoning.match(/\{[\s\S]*\}/);
+                content = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : reasoning;
+              }
+              this.tokenMetrics.promptTokens += (usage.prompt_tokens || 0);
+              this.tokenMetrics.completionTokens += (usage.completion_tokens || 0);
+              this.tokenMetrics.totalTokens += (usage.total_tokens || 0);
+              this.tokenMetrics.callsCount += 1;
+              resolve({ content, text: content, reasoning, tool_calls: toolCalls, model: responseModel, finishReason, usage, timings });
+            });
+            return;
+          }
+
           let rawBody = '';
           res.on('data', chunk => {
             rawBody += chunk;
-            if (typeof onChunk === 'function') {
-              try { onChunk(chunk.toString()); } catch (_) {}
-            }
           });
 
           res.on('end', () => {

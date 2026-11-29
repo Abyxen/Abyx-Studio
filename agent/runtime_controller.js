@@ -188,7 +188,11 @@ class RuntimeController extends EventEmitter {
           model: session.model,
           provider: session.provider,
           maxTokens: maxTokens || session.maxTokens || undefined,
-          signal: cancelToken.signal
+          signal: cancelToken.signal,
+          onChunk: (token, meta) => {
+            if (token) emitEvent('token:delta', { step: stepCount, token });
+            if (meta?.reasoning) emitEvent('reasoning:delta', { step: stepCount, reasoning: meta.reasoning });
+          }
         });
 
         const choice = response.choices && response.choices[0];

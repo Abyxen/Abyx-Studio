@@ -52,31 +52,50 @@ If you do not need to call a tool, answer normally.
   }
 
   /**
-   * Extracts tool calls from model text if native tool_calls were not returned
+   * Extracts tool calls from model text if native tool_calls were not returned.
+   * Supports single objects, JSON arrays, multiple fenced blocks, and trailing comma repair.
    */
   _extractPromptBasedToolCall(text) {
     if (!text || typeof text !== 'string') return null;
 
-    // Look for JSON block ```json ... ```
-    const match = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-    const jsonStr = match ? match[1].trim() : text.trim();
-
-    try {
-      const parsed = JSON.parse(jsonStr);
-      if (parsed && (parsed.tool || parsed.name)) {
-        return [
-          {
-            id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            type: 'function',
-            function: {
-              name: parsed.tool || parsed.name,
-              arguments: JSON.stringify(parsed.args || parsed.parameters || {})
-            }
-          }
-        ];
+    const toCall = (obj) => ({
+      id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'function',
+      function: {
+        name: obj.tool || obj.name,
+        arguments: JSON.stringify(obj.args || obj.arguments || obj.parameters || {})
       }
-    } catch (_) {}
-    return null;
+    });
+
+    const tryParse = (raw) => {
+      const repaired = raw.trim().replace(/,\s*([}\]])/g, '$1');
+      try {
+        return JSON.parse(repaired);
+      } catch (_) {
+        return null;
+      }
+    };
+
+    const blocks = [];
+    const blockRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+    let m;
+    while ((m = blockRegex.exec(text)) !== null) {
+      blocks.push(m[1]);
+    }
+    if (blocks.length === 0) blocks.push(text);
+
+    const calls = [];
+    for (const blk of blocks) {
+      const parsed = tryParse(blk);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && (item.tool || item.name)) calls.push(toCall(item));
+        }
+      } else if (parsed && (parsed.tool || parsed.name)) {
+        calls.push(toCall(parsed));
+      }
+    }
+    return calls.length > 0 ? calls : null;
   }
 
   /**

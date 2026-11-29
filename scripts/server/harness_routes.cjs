@@ -983,9 +983,10 @@ Rules:
       };
 
       const requestedModel = typeof body.model === "string" && body.model.length <= 200 ? body.model : "auto";
-      const maxSteps = Math.min(Math.max(Number(body.max_steps) || 8, 1), 30);
+      const maxSteps = Math.min(Math.max(Number(body.max_steps) || 15, 1), 30);
       const sessionId = typeof body.sessionId === "string" ? body.sessionId : `agent_${Date.now()}`;
-      const runtime = getAgentRuntime(workspaceService, profileId);
+      const runtime = getAgentRuntime(workspaceService, profileId, aiProviders);
+      runtime.runtimeController.maxSteps = maxSteps;
 
       const clientAbort = new AbortController();
       const abortOnDisconnect = () => {
@@ -999,36 +1000,61 @@ Rules:
       }
       if (clientAbort.signal.aborted) return true;
 
-      const stepExecutor = buildStepExecutor({
-        task,
-        requestedModel,
-        profileId,
-        body,
-        aiProviders,
-        toolRegistry: runtime.toolRegistry,
-        onToken: (tok) => sendEvent("token", { token: tok })
-      });
+      if (body.useLegacyEngine === true) {
+        const stepExecutor = buildStepExecutor({
+          task,
+          requestedModel,
+          profileId,
+          body,
+          aiProviders,
+          toolRegistry: runtime.toolRegistry,
+          onToken: (tok) => sendEvent("token", { token: tok })
+        });
+        const run = await runtime.engine.run({
+          profileId,
+          sessionId,
+          goal: task,
+          model: requestedModel,
+          maxSteps,
+          signal: clientAbort.signal,
+          onEvent: (event) => {
+            sendEvent(event.type || "agent_event", event);
+          },
+          stepExecutor
+        });
+        sendEvent("run_done", {
+          ok: run.status === "completed",
+          runId: run.id,
+          status: run.status,
+          output: run.output,
+          stepsExecuted: run.stepsExecuted,
+          toolsExecuted: run.toolsExecuted
+        });
+        res.end();
+        return true;
+      }
 
-      const run = await runtime.engine.run({
-        profileId,
+      const sessionRes = await runtime.runtimeController.runSession({
         sessionId,
         goal: task,
         model: requestedModel,
-        maxSteps,
+        mode: body.mode || "build",
         signal: clientAbort.signal,
-        onEvent: (event) => {
-          sendEvent(event.type || "agent_event", event);
-        },
-        stepExecutor
+        onEvent: (eventType, event) => {
+          if (eventType === "token:delta") {
+            sendEvent("token", { token: event.token || event.data?.token || "" });
+          } else {
+            sendEvent(eventType || "agent_event", event);
+          }
+        }
       });
 
       sendEvent("run_done", {
-        ok: run.status === "completed",
-        runId: run.id,
-        status: run.status,
-        output: run.output,
-        stepsExecuted: run.stepsExecuted,
-        toolsExecuted: run.toolsExecuted
+        ok: sessionRes.ok,
+        runId: sessionRes.sessionId,
+        status: sessionRes.ok ? "completed" : (sessionRes.cancelled ? "cancelled" : "failed"),
+        output: sessionRes.result,
+        stepsExecuted: sessionRes.turnsCount
       });
       res.end();
       return true;
@@ -1093,40 +1119,68 @@ Rules:
       }
 
       const requestedModel = typeof body.model === "string" && body.model.length <= 200 ? body.model : "auto";
-      const maxSteps = Math.min(Math.max(Number(body.max_steps) || 8, 1), 30);
+      const maxSteps = Math.min(Math.max(Number(body.max_steps) || 15, 1), 30);
       const sessionId = typeof body.sessionId === "string" ? body.sessionId : `agent_${Date.now()}`;
-      const runtime = getAgentRuntime(workspaceService, profileId);
+      const runtime = getAgentRuntime(workspaceService, profileId, aiProviders);
+      runtime.runtimeController.maxSteps = maxSteps;
 
-      const stepExecutor = buildStepExecutor({
-        task,
-        requestedModel,
-        profileId,
-        body,
-        aiProviders,
-        toolRegistry: runtime.toolRegistry
-      });
+      if (body.useLegacyEngine === true) {
+        const stepExecutor = buildStepExecutor({
+          task,
+          requestedModel,
+          profileId,
+          body,
+          aiProviders,
+          toolRegistry: runtime.toolRegistry
+        });
 
-      const runPromise = runtime.engine.run({
-        profileId,
+        const runPromise = runtime.engine.run({
+          profileId,
+          sessionId,
+          goal: task,
+          model: requestedModel,
+          maxSteps,
+          stepExecutor
+        });
+
+        const activeRun = Array.from(runtime.engine.activeRuns.values()).map(entry => entry.run).find(r => r.sessionId === sessionId);
+        if (body.async === true && activeRun) {
+          runPromise.catch(error => console.error("[AGENT] Background run failed:", error.message));
+          return json(res, 202, { ok: true, runId: activeRun.id, status: activeRun.status });
+        }
+
+        const run = await runPromise;
+        return json(res, run.status === "failed" ? 422 : 200, {
+          ok: run.status === "completed",
+          runId: run.id,
+          run: { ...run, finalOutput: run.output }
+        });
+      }
+
+      const runPromise = runtime.runtimeController.runSession({
         sessionId,
         goal: task,
         model: requestedModel,
-        maxSteps,
-        stepExecutor
+        mode: body.mode || "build"
       });
 
-      // Check if run was backgrounded or completed
-      const activeRun = Array.from(runtime.engine.activeRuns.values()).map(entry => entry.run).find(r => r.sessionId === sessionId);
-      if (body.async === true && activeRun) {
-        runPromise.catch(error => console.error("[AGENT] Background run failed:", error.message));
-        return json(res, 202, { ok: true, runId: activeRun.id, status: activeRun.status });
+      if (body.async === true) {
+        runPromise.catch(error => console.error("[AGENT] Background session failed:", error.message));
+        return json(res, 202, { ok: true, runId: sessionId, status: "running" });
       }
 
-      const run = await runPromise;
-      return json(res, run.status === "failed" ? 422 : 200, {
-        ok: run.status === "completed",
-        runId: run.id,
-        run: { ...run, finalOutput: run.output }
+      const sessionRes = await runPromise;
+      return json(res, sessionRes.ok ? 200 : 422, {
+        ok: sessionRes.ok,
+        runId: sessionRes.sessionId,
+        run: {
+          id: sessionRes.sessionId,
+          sessionId: sessionRes.sessionId,
+          status: sessionRes.ok ? "completed" : "failed",
+          output: sessionRes.result,
+          finalOutput: sessionRes.result,
+          turnsCount: sessionRes.turnsCount
+        }
       });
     } catch (err) {
       return json(res, 400, { ok: false, error: err.message });
@@ -1680,6 +1734,38 @@ Rules:
   // ==========================================
   // 4. SKILLS, PLUGINS & HARNESS MICROKERNEL
   // ==========================================
+
+  // POST /api/git/exec (Structured allowlisted git operations for UI GitCheckpointsPanel)
+  if (req.method === "POST" && pathname === "/api/git/exec") {
+    try {
+      const body = await readJsonBody(req, res);
+      if (!body) return true;
+      const args = Array.isArray(body.args) ? body.args.map(String) : [];
+      const subcmd = args[0];
+      const ALLOWED_GIT_SUBCMDS = new Set([
+        "rev-parse", "branch", "status", "log", "stash", "diff",
+        "add", "reset", "checkout", "commit", "init", "restore"
+      ]);
+      if (!subcmd || !ALLOWED_GIT_SUBCMDS.has(subcmd)) {
+        return json(res, 403, { ok: false, error: `Git subcommand '${subcmd || ""}' is not allowed via /api/git/exec` });
+      }
+      const runtime = getAgentRuntime(workspaceService, profileId);
+      const safeCwd = runtime.pathGuard.resolveSafePath(body.cwd || ".");
+      const result = await new Promise((resolve) => {
+        execFile("git", args, { cwd: safeCwd, timeout: 15000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+          resolve({
+            ok: !err,
+            exitCode: err ? (typeof err.code === "number" ? err.code : 1) : 0,
+            stdout: stdout || "",
+            stderr: stderr || (err ? err.message : "")
+          });
+        });
+      });
+      return json(res, 200, result);
+    } catch (err) {
+      return json(res, 400, { ok: false, error: err.message });
+    }
+  }
 
   // GET /api/skills
   if (req.method === "GET" && pathname === "/api/skills") {

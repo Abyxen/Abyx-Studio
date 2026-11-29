@@ -18,13 +18,26 @@ function quoteArg(value) {
   return `"${String(value).replace(/(["\\$`])/g, "\\$1")}"`;
 }
 
-async function runCommand(command, cwd) {
-  let res = await executeTerminalCommand(command, cwd, 20000);
-  if (res.requiresApproval) {
-    const approved = window.confirm(`Allow this command to run with your account permissions?\n\n${command}\n\nWorking directory: ${cwd}`);
-    res = await executeTerminalCommand(command, cwd, 20000, res.approvalId, approved);
+function splitShellArgs(str) {
+  const args = [];
+  const regex = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
+  let match;
+  while ((match = regex.exec(str)) !== null) {
+    if (match[1] !== undefined) args.push(match[1].replace(/\\(["\\$`])/g, "$1"));
+    else if (match[2] !== undefined) args.push(match[2]);
+    else args.push(match[3]);
   }
-  return res;
+  return args;
+}
+
+async function runGitApi(argsInput, cwd) {
+  const args = Array.isArray(argsInput) ? argsInput : splitShellArgs(String(argsInput || ""));
+  const res = await fetch("/api/git/exec", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ args, cwd })
+  });
+  return res.json();
 }
 
 function PanelState({ icon: Icon = Info, tone = "muted", title, children, action }) {
@@ -100,7 +113,7 @@ export function GitCheckpointsPanel({ cwd = ".", showAlert }) {
   const [commitMessage, setCommitMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const git = useCallback((args) => runCommand(`git ${args}`, cwd), [cwd]);
+  const git = useCallback((args) => runGitApi(args, cwd), [cwd]);
 
   const refresh = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: null }));
