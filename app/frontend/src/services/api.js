@@ -1,10 +1,10 @@
-// Tauri API helper for desktop mode, falling back to HTTP/Mock in browser
-import { invoke } from "@tauri-apps/api/core";
-
-// Helper to check if running inside Tauri desktop container
-export const isTauri = () => {
-  return typeof window !== "undefined" && window.__TAURI_INTERNALS__ !== undefined;
+// Desktop API helper for Electron/local server mode, falling back to browser storage
+const invoke = async () => {
+  throw new Error("Desktop IPC invoke is handled via local HTTP server");
 };
+
+// Legacy Tauri check retained as false (app ships on Electron + local HTTP server)
+export const isTauri = () => false;
 
 // Cached hardware specs
 let cachedSpecs = null;
@@ -1122,7 +1122,7 @@ export async function importModelFile(sourcePath, onProgress, signal) {
   }
 
   if (isTauri()) {
-    const { listen } = await import("@tauri-apps/api/event");
+    throw new Error("Tauri desktop runtime is deprecated; use local HTTP server mode.");
     
     let unlisten = null;
     if (onProgress) {

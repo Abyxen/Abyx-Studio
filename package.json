@@ -10,7 +10,7 @@
     "start": "electron .",
     "gateway": "node bin/abyx.js start",
     "run": "node bin/abyx.js run",
-    "test": "node --test test/*.test.js",
+    "test": "node --experimental-sqlite --test test/*.test.js scripts/tests/stage*.test.cjs",
     "validate": "node scripts/validate.cjs",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win nsis"

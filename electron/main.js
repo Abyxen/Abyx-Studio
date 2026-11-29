@@ -276,12 +276,24 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     }
   });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (
+      url.startsWith(`http://127.0.0.1:${activePort}`) ||
+      url.startsWith(`http://localhost:${activePort}`) ||
+      url.startsWith('file://')
+    ) {
+      return;
+    }
+    event.preventDefault();
+    shell.openExternal(url);
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {

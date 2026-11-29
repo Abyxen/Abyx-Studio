@@ -178,25 +178,70 @@ class SandboxManager {
   }
 
   /**
+   * Execute Docker with strict argument arrays (never shell string interpolation)
+   */
+  _execDocker(args, { timeout = this.dockerTimeoutMs, signal = null, onOutput = null } = {}) {
+    return new Promise((resolve) => {
+      const startTime = Date.now();
+      const child = execFile('docker', args, { timeout, maxBuffer: 512 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+        const durationMs = Date.now() - startTime;
+        if (onOutput && stdout) { try { onOutput({ stream: 'stdout', text: stdout }); } catch (_) {} }
+        if (onOutput && stderr) { try { onOutput({ stream: 'stderr', text: stderr }); } catch (_) {} }
+        resolve({
+          ok: !err,
+          success: !err,
+          exitCode: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          durationMs,
+          stdout: stdout || '',
+          stderr: stderr || (err ? err.message : ''),
+          ...(err ? { error: err.message } : {})
+        });
+      });
+
+      if (signal) {
+        signal.addEventListener('abort', () => {
+          try { child.kill('SIGTERM'); } catch (_) {}
+        }, { once: true });
+      }
+    });
+  }
+
+  /**
    * Execute command in appropriate sandbox tier
    */
-  async executeCommand({ command, cwd = '.', timeout = 45000, sessionId = null, onOutput = null, terminalTool }) {
+  async executeCommand({ command, cwd = '.', timeout = 45000, sessionId = null, signal = null, onOutput = null, terminalTool }) {
     const status = await this.getStatus();
 
     if (status.activeMode === 'docker_container') {
       const workdir = this._containerWorkdir(cwd);
-      const escapedCmd = command.replace(/"/g, '\\"');
       if (sessionId) {
         try {
           const containerName = await this.ensureSessionContainer(sessionId);
-          const execCmd = `docker exec -w "${workdir}" ${containerName} sh -c "${escapedCmd}"`;
-          return terminalTool.runCommand({ command: execCmd, cwd, timeout, onOutput });
+          return this._execDocker(
+            ['exec', '-w', workdir, containerName, 'sh', '-c', command],
+            { timeout, signal, onOutput }
+          );
         } catch (_) {
-          // Fall back to ephemeral container if persistent container fails to start
+          // Fall back to hardened ephemeral container if persistent container fails
         }
       }
-      const containerCmd = `docker run --rm --memory ${this.memoryLimit} --cpus ${this.cpuLimit} --pids-limit ${this.pidsLimit} --network ${this.networkMode} -v "${this.workspaceRoot}:/workspace" -w "${workdir}" ${this.defaultImage} sh -c "${escapedCmd}"`;
-      return terminalTool.runCommand({ command: containerCmd, cwd, timeout, onOutput });
+      const runArgs = [
+        'run', '--rm',
+        '--user', '1000:1000',
+        '--read-only',
+        '--tmpfs', '/tmp:rw,noexec,nosuid,size=256m',
+        '--cap-drop=ALL',
+        '--security-opt=no-new-privileges',
+        '--memory', this.memoryLimit,
+        '--cpus', String(this.cpuLimit),
+        '--pids-limit', String(this.pidsLimit),
+        '--network', this.networkMode,
+        '-v', `${this.workspaceRoot}:/workspace:rw`,
+        '-w', workdir,
+        this.defaultImage,
+        'sh', '-c', command
+      ];
+      return this._execDocker(runArgs, { timeout, signal, onOutput });
     }
 
     // Restricted process mode with environment scrubbing
@@ -205,6 +250,7 @@ class SandboxManager {
       command,
       cwd,
       timeout,
+      signal,
       env: sanitizedEnv,
       onOutput
     });

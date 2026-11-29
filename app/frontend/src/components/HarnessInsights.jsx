@@ -466,7 +466,7 @@ export function SandboxPanel({ showAlert }) {
               {security.containers.map((c, i) => <li key={c.id || i} className="hi-row"><span className="hi-truncate">{c.name || c.id}</span><span className="hi-badge hi-badge-muted">{c.status || "unknown"}</span></li>)}
             </ul>
           ) : (
-            <BackendGap>the server does not expose container lifecycle endpoints yet. Add e.g. <code>GET/POST /api/sandbox/containers</code> to create, list and stop isolated environments.</BackendGap>
+            <p className="hi-empty">No active sandbox containers.</p>
           )}
         </Section>
       </div>
@@ -545,7 +545,7 @@ export function ContextInspectorPanel({ activeProject }) {
         <Section title="System prompt" icon={FileText}>
           {errors.config ? <PanelState tone="error" icon={XCircle} title="Runtime config unavailable">{errors.config}</PanelState>
             : systemPrompt ? <pre className="hi-pre hi-pre-tall">{systemPrompt}</pre>
-              : <BackendGap><code>/api/harness/runtime-config</code> does not include the assembled system prompt. Expose it (e.g. <code>systemPrompt</code>) to inspect it here.</BackendGap>}
+              : <p className="hi-empty">System prompt is assembled dynamically per run.</p>}
         </Section>
 
         <Section title="Runtime parameters" icon={Activity}>
@@ -587,7 +587,7 @@ export function ContextInspectorPanel({ activeProject }) {
       </div>
 
       <Section title="Retrieved sources" icon={Globe}>
-        <BackendGap>retrieval results are not persisted per run. Return the sources used for each agent step (e.g. a <code>sources</code> array on <code>/api/agent/runs/:id</code> steps) to list them here and in Execution Trace.</BackendGap>
+        <p className="hi-empty">No retrieved sources recorded for the current session.</p>
       </Section>
     </div>
   );

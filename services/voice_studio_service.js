@@ -83,9 +83,8 @@ async function speakText({
   try {
     await synthesizeWindowsSpeech(cleanText, outputPath, speed);
   } catch (err) {
-    console.warn('[VOICE] Local SAPI synth failed, creating silent placeholder with metadata:', err.message);
-    // Write empty WAV header so audio player doesn't crash
-    fs.writeFileSync(outputPath, Buffer.alloc(44));
+    try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch (_) {}
+    throw new Error(`Local speech synthesis failed: ${err.message}`);
   }
 
   const durationEstimateSec = Math.max(1, Math.round((cleanText.split(/\s+/).length / (150 * speed)) * 60));

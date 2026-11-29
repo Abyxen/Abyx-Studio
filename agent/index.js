@@ -121,6 +121,10 @@ function createAgentEngine(options = {}) {
     modelRouter,
     toolGateway,
     policyEngine,
+    securityEngine,
+    workspaceIsolation,
+    runtimeController,
+    cancellationManager: runtimeController.cancellationManager,
     logger,
     options: {
       concurrency: options.concurrency || 4

@@ -3982,7 +3982,7 @@ function proxyImageBackendRequest(req, res) {
   }, (proxyRes) => {
     res.writeHead(proxyRes.statusCode || 502, {
       ...proxyRes.headers,
-      "Access-Control-Allow-Origin": "*",
+      "Cross-Origin-Resource-Policy": "same-origin",
     });
     proxyRes.pipe(res);
   });
@@ -6621,7 +6621,7 @@ function json(res, code, obj) {
   const safe = { ...obj };
   if (typeof safe.error === "string") safe.error = redactError({ message: safe.error });
   const body = JSON.stringify(safe);
-  res.writeHead(code, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+  res.writeHead(code, { "Content-Type": "application/json", "Cross-Origin-Resource-Policy": "same-origin" });
   res.end(body);
   return true;
 }
@@ -6649,7 +6649,7 @@ const server = http.createServer(async (req, res) => {
   if (cloudRoutes && (await cloudRoutes.handleCloudRoutes(req, res, { db, aiProviders, freeApisService, workspaceService, readJsonBody, json }))) {
     return;
   }
-  if (phase4Routes && (await phase4Routes.handlePhase4Routes(req, res, { studyService, automationService, obsidianVault, subagents, mcpClient, readJsonBody, json }))) {
+  if (phase4Routes && (await phase4Routes.handlePhase4Routes(req, res, { studyService, automationService, obsidianVault, subagents, mcpClient, harnessRoutes, workspaceService, readJsonBody, json }))) {
     return;
   }
   if (harnessRoutes && (await harnessRoutes.handleHarnessRoutes(req, res, {
@@ -9138,7 +9138,7 @@ ${skillsContext}`;
     const ext = path.extname(filePath).toLowerCase();
     fs.readFile(filePath, (err, data) => {
       if (err) return json(res, 500, { error: err.message });
-      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Access-Control-Allow-Origin": "*" });
+      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cross-Origin-Resource-Policy": "same-origin" });
       res.end(data);
     });
     return;
@@ -9168,7 +9168,7 @@ ${skillsContext}`;
         "Content-Type": contentType,
         "Content-Length": stat.size,
         "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "same-origin",
       });
       res.end();
       return;
@@ -9180,7 +9180,7 @@ ${skillsContext}`;
         res.writeHead(416, {
           "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "same-origin",
         });
         res.end();
         return;
@@ -9198,7 +9198,7 @@ ${skillsContext}`;
         res.writeHead(416, {
           "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "same-origin",
         });
         res.end();
         return;
@@ -9209,7 +9209,7 @@ ${skillsContext}`;
         "Content-Length": end - start + 1,
         "Content-Range": `bytes ${start}-${end}/${stat.size}`,
         "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "same-origin",
       });
       fs.createReadStream(filePath, { start, end }).pipe(res);
       return;
@@ -9219,7 +9219,7 @@ ${skillsContext}`;
       "Content-Type": contentType,
       "Content-Length": stat.size,
       "Accept-Ranges": "bytes",
-      "Access-Control-Allow-Origin": "*",
+      "Cross-Origin-Resource-Policy": "same-origin",
     });
     fs.createReadStream(filePath).pipe(res);
     return;
@@ -9241,7 +9241,7 @@ ${skillsContext}`;
         "Content-Type": contentType,
         "Content-Length": stat.size,
         "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "same-origin",
       });
       res.end();
       return;
@@ -9253,7 +9253,7 @@ ${skillsContext}`;
         res.writeHead(416, {
           "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "same-origin",
         });
         res.end();
         return;
@@ -9271,7 +9271,7 @@ ${skillsContext}`;
         res.writeHead(416, {
           "Content-Range": `bytes */${stat.size}`,
           "Accept-Ranges": "bytes",
-          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "same-origin",
         });
         res.end();
         return;
@@ -9282,7 +9282,7 @@ ${skillsContext}`;
         "Content-Length": end - start + 1,
         "Content-Range": `bytes ${start}-${end}/${stat.size}`,
         "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "same-origin",
       });
       fs.createReadStream(filePath, { start, end }).pipe(res);
       return;
@@ -9292,7 +9292,7 @@ ${skillsContext}`;
       "Content-Type": contentType,
       "Content-Length": stat.size,
       "Accept-Ranges": "bytes",
-      "Access-Control-Allow-Origin": "*",
+      "Cross-Origin-Resource-Policy": "same-origin",
     });
     fs.createReadStream(filePath).pipe(res);
     return;
@@ -9427,7 +9427,7 @@ ${skillsContext}`;
         "Content-Type": mime,
         "Content-Length": stat.size,
         "Content-Disposition": `attachment; filename="${path.basename(filePath)}"`,
-        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "same-origin",
       });
       fs.createReadStream(filePath).pipe(res);
       return;
@@ -9528,7 +9528,7 @@ ${skillsContext}`;
           res.writeHead(200, {
             "Content-Type": mime,
             "Content-Length": stat.size,
-            "Access-Control-Allow-Origin": "*",
+            "Cross-Origin-Resource-Policy": "same-origin",
           });
           if (req.method === "HEAD") return res.end();
           fs.createReadStream(filePath).pipe(res);
@@ -9536,7 +9536,7 @@ ${skillsContext}`;
         }
 
         const placeholderHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Workspace Preview</title><style>body{margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#050505;color:#ededed;font-family:sans-serif;text-align:center;padding:20px;box-sizing:border-box;}.box{max-width:480px;border:1px solid #333;border-radius:12px;padding:32px;background:#111;}.btn{background:#38bdf8;color:#000;padding:10px 20px;border-radius:6px;border:none;cursor:pointer;font-weight:bold;margin-top:16px;}</style></head><body><div class="box"><h2>No '${path.basename(cleanRel)}' found yet</h2><p style="color:#888;">Ask Abyx to generate your website or app code, and it will render live here automatically.</p></div></body></html>`;
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" });
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cross-Origin-Resource-Policy": "same-origin" });
         if (req.method === "HEAD") return res.end();
         return res.end(placeholderHtml);
       }
@@ -9559,7 +9559,7 @@ ${skillsContext}`;
         proxyRes.pipe(res);
       });
       proxyReq.on("error", (err) => {
-        res.writeHead(502, { "Content-Type": "text/html", "Access-Control-Allow-Origin": "*" });
+        res.writeHead(502, { "Content-Type": "text/html", "Cross-Origin-Resource-Policy": "same-origin" });
         res.end(`<h3>Proxy Error</h3><p>${err.message}</p>`);
       });
       return;
@@ -9823,7 +9823,7 @@ ${skillsContext}`;
 
   fs.readFile(filePath, (err, data) => {
     if (err) { res.writeHead(404); res.end("Not found"); return; }
-    res.writeHead(200, { "Content-Type": mime, "Access-Control-Allow-Origin": "*" });
+    res.writeHead(200, { "Content-Type": mime, "Cross-Origin-Resource-Policy": "same-origin" });
     res.end(data);
   });
 });

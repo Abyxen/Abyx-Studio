@@ -17,7 +17,7 @@ function extensionServiceFor(profileId = 'prof_default') {
  * Phase 4 API Route Handler for Abyx
  * Handles: Studybooks (Abyx LM), Automations, Obsidian Second Brain, Subagents Hub, MCP Servers
  */
-async function handlePhase4Routes(req, res, { studyService, automationService, obsidianVault, subagents, mcpClient, readJsonBody, json }) {
+async function handlePhase4Routes(req, res, { studyService, automationService, obsidianVault, subagents, mcpClient, harnessRoutes = null, workspaceService = null, readJsonBody, json }) {
   const parsedUrl = new URL(req.url, "http://localhost");
   const pathname = parsedUrl.pathname;
 
@@ -628,6 +628,28 @@ async function handlePhase4Routes(req, res, { studyService, automationService, o
 
       if (!taskPrompt.trim()) {
         return json(res, 400, { ok: false, error: "Empty task prompt provided" });
+      }
+
+      if (harnessRoutes?.getAgentRuntime) {
+        const runtime = harnessRoutes.getAgentRuntime(workspaceService, body.profileId || "default");
+        const agentMeta = subagents.getSubagent ? subagents.getSubagent(subagentId) : null;
+        const sysPrompt = agentMeta?.systemPrompt || `You are the ${subagentId} subagent.`;
+        const goalText = context ? `${taskPrompt}\n\nContext:\n${context}` : taskPrompt;
+        const runRes = await runtime.runtimeController.runSession({
+          goal: goalText,
+          systemPrompt: sysPrompt,
+          model,
+          mode: body.mode || "build"
+        });
+        return json(res, runRes.ok ? 200 : 500, {
+          ok: runRes.ok,
+          subagentId,
+          name: agentMeta?.name || subagentId,
+          sessionId: runRes.sessionId,
+          turnsCount: runRes.turnsCount,
+          response: runRes.result || "",
+          error: runRes.error || undefined
+        });
       }
 
       const result = await subagents.invokeSubagent({

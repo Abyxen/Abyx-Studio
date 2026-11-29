@@ -11,7 +11,7 @@ const commands = [
 
 for (const item of commands) {
   process.stdout.write(`\n[validate] ${item.label}\n`);
-  const result = spawnSync(item.command, item.args, { cwd: item.cwd, stdio: 'inherit', shell: false });
+  const result = spawnSync(item.command, item.args, { cwd: item.cwd, stdio: 'inherit', shell: process.platform === 'win32' });
   if (result.error) {
     process.stderr.write(`[validate] ${item.label} could not start: ${result.error.message}\n`);
     process.exitCode = 1;

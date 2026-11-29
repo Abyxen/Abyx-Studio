@@ -179,7 +179,7 @@ async function handleHarnessRoutes(req, res, { workspaceService, aiProviders, db
         "Cache-Control": "no-cache, no-transform",
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
-        "Access-Control-Allow-Origin": "*"
+        "Cross-Origin-Resource-Policy": "same-origin"
       });
       res.flushHeaders?.();
 
@@ -972,7 +972,7 @@ Rules:
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache, no-transform",
         "Connection": "keep-alive",
-        "Access-Control-Allow-Origin": "*"
+        "Cross-Origin-Resource-Policy": "same-origin"
       });
       res.flushHeaders?.();
 
@@ -1615,13 +1615,13 @@ Rules:
           res.writeHead(200, {
             "Content-Type": `${mimeType}; charset=utf-8`,
             "Cache-Control": "no-cache",
-            "Access-Control-Allow-Origin": "*"
+            "Cross-Origin-Resource-Policy": "same-origin"
           });
           res.end(content);
           return true;
         } else if (isExplicitLocal) {
           const placeholderHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Workspace Preview</title><style>body{margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#050505;color:#ededed;font-family:sans-serif;text-align:center;padding:20px;box-sizing:border-box;}.box{max-width:480px;border:1px solid #333;border-radius:12px;padding:32px;background:#111;}.btn{background:#38bdf8;color:#000;padding:10px 20px;border-radius:6px;border:none;cursor:pointer;font-weight:bold;margin-top:16px;}</style></head><body><div class="box"><h2>No '${path.basename(cleanRel)}' found yet</h2><p style="color:#888;">Ask Abyx to generate your website or app code, and it will render live here automatically.</p></div></body></html>`;
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" });
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cross-Origin-Resource-Policy": "same-origin" });
           res.end(placeholderHtml);
           return true;
         }
@@ -1706,7 +1706,7 @@ Rules:
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-cache",
-          "Access-Control-Allow-Origin": "*"
+          "Cross-Origin-Resource-Policy": "same-origin"
         });
         res.end(html);
         return true;
@@ -1715,7 +1715,7 @@ Rules:
         res.writeHead(fetchRes.status, {
           "Content-Type": contentType,
           "Cache-Control": "public, max-age=3600",
-          "Access-Control-Allow-Origin": "*"
+          "Cross-Origin-Resource-Policy": "same-origin"
         });
         res.end(Buffer.from(buffer));
         return true;

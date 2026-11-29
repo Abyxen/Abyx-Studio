@@ -22,13 +22,25 @@ const WorkflowCheckpointer = require('./workflow_checkpointer');
  * - Shared task memory, message bus, and structured result aggregation
  */
 class Orchestrator extends EventEmitter {
-  constructor({ modelRouter, toolGateway, policyEngine, securityEngine = null, workspaceIsolation = null, logger = null, options = {} }) {
+  constructor({
+    modelRouter,
+    toolGateway,
+    policyEngine,
+    securityEngine = null,
+    workspaceIsolation = null,
+    runtimeController = null,
+    cancellationManager = null,
+    logger = null,
+    options = {}
+  }) {
     super();
     this.modelRouter = modelRouter;
     this.toolGateway = toolGateway;
     this.policyEngine = policyEngine;
     this.securityEngine = securityEngine;
     this.workspaceIsolation = workspaceIsolation;
+    this.runtimeController = runtimeController;
+    this.cancellationManager = cancellationManager;
     this.logger = logger;
     this.options = options;
 
@@ -133,8 +145,10 @@ class Orchestrator extends EventEmitter {
     // Dedicated task workspace provisioning
     let taskWorkspaceDir = null;
     if (this.workspaceIsolation) {
-      const ws = this.workspaceIsolation.createTaskWorkspace(task.id, task.agentId);
-      taskWorkspaceDir = ws.workspaceDir;
+      const ws = typeof this.workspaceIsolation.createTaskWorktree === 'function'
+        ? await this.workspaceIsolation.createTaskWorktree(task.id, null, task.agentId)
+        : this.workspaceIsolation.createTaskWorkspace(task.id, task.agentId);
+      taskWorkspaceDir = ws?.worktreePath || ws?.workspaceDir || null;
     }
 
     const emitEvent = (type, data) => {
@@ -157,20 +171,43 @@ class Orchestrator extends EventEmitter {
     const contextPrompt = findings.length > 0
       ? `\nPrior findings from team:\n${findings.map(f => `- [${f.agentId}] ${f.text}`).join('\n')}`
       : '';
+    const workspacePrompt = taskWorkspaceDir ? `\nIsolated Task Workspace: ${taskWorkspaceDir}` : '';
 
     try {
-      const response = await this.modelRouter.chat({
-        messages: [
-          { role: 'system', content: `${agentDef.systemPrompt}${contextPrompt}` },
-          { role: 'user', content: task.description }
-        ],
-        model: 'auto',
-        signal
-      });
+      let resultText = '';
+      let reasoningText = '';
 
-      const choice = response.choices && response.choices[0];
-      const resultText = choice?.message?.content || '';
-      const reasoningText = choice?.message?.reasoning_content || '';
+      if (this.runtimeController && typeof this.runtimeController.runSession === 'function') {
+        const sessionId = `${runId}_${task.id}`;
+        const runRes = await this.runtimeController.runSession({
+          sessionId,
+          goal: task.description,
+          systemPrompt: `${agentDef.systemPrompt}${contextPrompt}${workspacePrompt}`,
+          model: task.model || 'auto',
+          mode: 'build',
+          signal,
+          onEvent: (evtType, evtData) => {
+            emitEvent(`task:runtime:${evtType}`, { taskId: task.id, agentId: task.agentId, ...(evtData || {}) });
+          }
+        });
+        if (!runRes.ok) {
+          throw new Error(runRes.error || 'RuntimeController task session failed');
+        }
+        resultText = runRes.result || '';
+      } else {
+        const response = await this.modelRouter.chat({
+          messages: [
+            { role: 'system', content: `${agentDef.systemPrompt}${contextPrompt}${workspacePrompt}` },
+            { role: 'user', content: task.description }
+          ],
+          model: 'auto',
+          signal
+        });
+
+        const choice = response.choices && response.choices[0];
+        resultText = choice?.message?.content || '';
+        reasoningText = choice?.message?.reasoning_content || '';
+      }
 
       if (!resultText.trim()) {
         throw new Error('Model returned no task result.');
@@ -296,7 +333,13 @@ class Orchestrator extends EventEmitter {
     onEvent = null
   }) {
     const runId = sessionId || `orch_${Date.now()}`;
-    this.activeRun = { runId, goal, status: 'running' };
+    const runAbort = new AbortController();
+    if (signal) {
+      if (signal.aborted) runAbort.abort(signal.reason);
+      else signal.addEventListener('abort', () => runAbort.abort(signal.reason), { once: true });
+    }
+    const effectiveSignal = runAbort.signal;
+    this.activeRun = { runId, goal, status: 'running', abortController: runAbort };
     this.activeOrchestrations.set(runId, this.activeRun);
     this.checkpointer.saveOrchestration(runId, goal, 'running', { model, concurrency });
 
@@ -328,9 +371,9 @@ class Orchestrator extends EventEmitter {
         verification: requestedTask?.verification || null,
         verificationSteps: Array.isArray(requestedTask?.verificationSteps) ? requestedTask.verificationSteps : null
       };
-      this.taskStore.clear();
-      this.taskStore.createTask(singleTask);
-      const res = await this.executeSingleTask(singleTask, { signal, onEvent, runId });
+      this.taskStore.clear(runId);
+      this.taskStore.createTask(singleTask, runId);
+      const res = await this.executeSingleTask(singleTask, { signal: effectiveSignal, onEvent, runId });
 
       const report = {
         runId,
@@ -354,9 +397,9 @@ class Orchestrator extends EventEmitter {
     const rawTasks = await this.decomposeGoalIntoTasks(goal, customTasks);
     this.scheduler.validateDAG(rawTasks);
 
-    this.taskStore.clear();
+    this.taskStore.clear(runId);
     const storedTasks = rawTasks.map(t => {
-      const task = this.taskStore.createTask(t);
+      const task = this.taskStore.createTask(t, runId);
       this.checkpointer.saveTask(task, runId);
       return task;
     });
@@ -377,11 +420,12 @@ class Orchestrator extends EventEmitter {
 
     // 3. LangGraph-style StateGraph DAG loop
     while (true) {
-      if (signal && signal.aborted) {
+      if (effectiveSignal && effectiveSignal.aborted) {
         emitEvent('orchestration:cancelled', { runId, reason: 'Aborted by client' });
         this.checkpointer.saveOrchestration(runId, goal, 'cancelled');
-        this.activeRun = null;
-        return { ok: false, cancelled: true, tasks: this.taskStore.listTasks() };
+        this.activeOrchestrations.delete(runId);
+        if (this.activeRun?.runId === runId) this.activeRun = null;
+        return { ok: false, cancelled: true, tasks: this.taskStore.listTasks(runId) };
       }
 
       stepCount++;
@@ -401,7 +445,7 @@ class Orchestrator extends EventEmitter {
 
       for (const task of runnable) {
         this.taskStore.setTaskStatus(task.id, 'running');
-        const p = this.executeSingleTask(task, { signal, onEvent, runId }).then(res => {
+        const p = this.executeSingleTask(task, { signal: effectiveSignal, onEvent, runId }).then(res => {
           activePromises.delete(task.id);
           return res;
         });
@@ -512,6 +556,17 @@ class Orchestrator extends EventEmitter {
     const targetRun = runId ? this.activeOrchestrations.get(runId) : this.activeRun;
     if (targetRun) {
       targetRun.status = 'cancelled';
+      if (targetRun.abortController && !targetRun.abortController.signal.aborted) {
+        targetRun.abortController.abort(new Error('Orchestration cancelled'));
+      }
+      if (this.runtimeController && typeof this.runtimeController.cancelSession === 'function') {
+        const tasks = this.taskStore.listTasks(targetRun.runId);
+        for (const t of tasks) {
+          try {
+            this.runtimeController.cancelSession(`${targetRun.runId}_${t.id}`, 'Parent orchestration cancelled');
+          } catch (_) {}
+        }
+      }
       this.emit('orchestration:cancelled', { runId: targetRun.runId });
       this.checkpointer.saveOrchestration(targetRun.runId, targetRun.goal, 'cancelled');
       this.activeOrchestrations.delete(targetRun.runId);

@@ -27,6 +27,14 @@ class StrataAdapter extends BaseProviderAdapter {
     this.childProcess = null;
   }
 
+  normalizeModelId(model) {
+    if (!model || typeof model !== 'string') return model;
+    const base = model.split(/[\\/]/).pop() || model;
+    return base.toLowerCase().endsWith('.gguf')
+      ? base.slice(0, -5).toLowerCase()
+      : base;
+  }
+
   buildLaunchCommand(modelPath, port = this.port) {
     const safePath = modelPath ? `"${modelPath}"` : '"<path-to-model>"';
     return `${this.strataBin} launch --model-path ${safePath} --port ${port} --no-tui`;
@@ -143,7 +151,7 @@ class StrataAdapter extends BaseProviderAdapter {
 
     const endpoint = (baseUrl || this.defaultBaseUrl).replace(/\/+$/, '');
     const payload = {
-      model,
+      model: this.normalizeModelId(model),
       messages: this.normalizeMessages(messages),
       temperature,
       max_tokens: maxTokens,
@@ -195,7 +203,7 @@ class StrataAdapter extends BaseProviderAdapter {
   } = {}) {
     const endpoint = (baseUrl || this.defaultBaseUrl).replace(/\/+$/, '');
     const payload = {
-      model,
+      model: this.normalizeModelId(model),
       messages: this.normalizeMessages(messages),
       temperature,
       max_tokens: maxTokens,

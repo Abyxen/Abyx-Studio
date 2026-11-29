@@ -49,12 +49,51 @@ class WorkspaceIsolation {
   // ==========================================
 
   /**
-   * Provision a dedicated task directory
+   * Provision a dedicated task directory by cloning/copying workspace source files
+   * (skipping heavy dependency/model/artifact directories) so isolated tasks operate
+   * on real project files rather than an empty directory.
    */
   createTaskWorkspace(taskId, agentId = 'default') {
     if (!taskId) throw new Error('taskId is required');
     const taskDir = path.join(this.baseWorkspacesDir, taskId);
     this._ensureDir(taskDir);
+
+    const SKIP_DIRS = new Set([
+      '.git', 'node_modules', 'dist', 'dist-electron', '.abyx_scratch',
+      'workspaces', 'llm-models', 'models', 'speech-models', 'tts-models',
+      'backend', 'llm-backend', 'speech-backend', 'tools'
+    ]);
+
+    const copyFiltered = (src, dest, depth = 0) => {
+      if (depth > 6) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(src, { withFileTypes: true });
+      } catch (_) {
+        return;
+      }
+      for (const entry of entries) {
+        if (SKIP_DIRS.has(entry.name)) continue;
+        const srcPath = path.join(src, entry.name);
+        const destPath = path.join(dest, entry.name);
+        if (srcPath === this.baseWorkspacesDir || srcPath.startsWith(this.baseWorkspacesDir)) continue;
+        try {
+          if (entry.isDirectory()) {
+            this._ensureDir(destPath);
+            copyFiltered(srcPath, destPath, depth + 1);
+          } else if (entry.isFile()) {
+            const stat = fs.statSync(srcPath);
+            if (stat.size <= 5 * 1024 * 1024) {
+              fs.copyFileSync(srcPath, destPath);
+            }
+          }
+        } catch (_) {}
+      }
+    };
+
+    if (fs.existsSync(this.workspaceRoot) && path.resolve(taskDir) !== path.resolve(this.workspaceRoot)) {
+      copyFiltered(this.workspaceRoot, taskDir);
+    }
 
     const record = {
       taskId,
