@@ -1238,13 +1238,15 @@ function readOpenAiQuotaHeaders(headers) {
   return snapshots;
 }
 
-async function streamProviderChat({ model, modelId, messages, temperature, max_tokens, params = {}, res, signal, isBasic = false, onChunk, onThink, onFinish, enableFailover = true, attempt = 0, candidates = null, profileId = 'prof_default', sessionId = null, agentId = null, requestType = 'chat', requestId = null, requestStartedAt = null }) {
+async function streamProviderChat({ provider = null, model, modelId, messages, temperature, max_tokens, params = {}, res, signal, isBasic = false, onChunk, onThink, onFinish, enableFailover = true, attempt = 0, candidates = null, profileId = 'prof_default', sessionId = null, agentId = null, requestType = 'chat', requestId = null, requestStartedAt = null }) {
   const chosenModel = model || modelId;
   const currentRequestId = requestId || crypto.randomUUID();
   const startedAt = requestStartedAt || Date.now();
 
   // Direct check for modern modular adapters
-  const pIdCandidate = chosenModel.includes('/') ? chosenModel.split('/')[0].toLowerCase() : null;
+  const pIdCandidate = provider
+    ? String(provider).toLowerCase().trim()
+    : (chosenModel.includes('/') ? chosenModel.split('/')[0].toLowerCase() : null);
   const directAdapter = providerRegistry.getAdapter(pIdCandidate) ||
     (chosenModel.startsWith('gpt-') || chosenModel.startsWith('o1') || chosenModel.startsWith('o3') ? providerRegistry.getAdapter('openai') : null) ||
     (chosenModel.startsWith('claude-') ? providerRegistry.getAdapter('anthropic') : null) ||
@@ -1260,13 +1262,13 @@ async function streamProviderChat({ model, modelId, messages, temperature, max_t
         signal,
         onChunk: (chunk) => {
           if (res && typeof res.write === 'function' && !res.writableEnded) {
-            res.write(`data: ${JSON.stringify({ text: chunk, content: chunk })}\n\n`);
+            res.write(`data: ${JSON.stringify({ text: chunk, content: chunk, choices: [{ delta: { content: chunk } }] })}\n\n`);
           }
           if (onChunk) onChunk(chunk);
         },
         onReasoning: (reasoning) => {
           if (res && typeof res.write === 'function' && !res.writableEnded) {
-            res.write(`data: ${JSON.stringify({ type: 'think', text: reasoning })}\n\n`);
+            res.write(`data: ${JSON.stringify({ type: 'think', text: reasoning, choices: [{ delta: { reasoning_content: reasoning } }] })}\n\n`);
           }
           if (onThink) onThink(reasoning);
         },
@@ -1274,7 +1276,7 @@ async function streamProviderChat({ model, modelId, messages, temperature, max_t
           if (onFinish) onFinish(result.content);
         },
         apiKey: getEffectiveKey(directAdapter.id, profileId),
-        baseUrl: params.baseUrl
+        baseUrl: params.baseUrl || (directAdapter.id === 'custom' ? providerRegistry.getCustomEndpointConfig(profileId)?.baseUrl : undefined)
       });
       const durationMs = Date.now() - startedAt;
       const metadata = saveUsageEvent({ requestId: currentRequestId, profileId, sessionId, agentId, requestType, providerId: directAdapter.id, model: chosenModel, messages, output: streamRes?.content, usage: streamRes?.usage, durationMs });
