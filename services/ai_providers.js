@@ -230,6 +230,16 @@ function getProviderStatusList(profileId = 'prof_default') {
       avgLatencyMs: null
     };
 
+    const effectiveModels = pId === 'custom' && cfg.custom?.baseUrl
+      ? [
+          { id: 'custom/auto', rawId: 'auto', name: 'FreeLLMAPI Auto (Best Available)', tier: 'free' },
+          { id: 'custom/fusion', rawId: 'fusion', name: 'FreeLLMAPI Fusion (Multi-Model Judge)', tier: 'free' },
+          ...(cfg.custom?.model && !['auto', 'fusion'].includes(cfg.custom.model)
+            ? [{ id: `custom/${cfg.custom.model}`, rawId: cfg.custom.model, name: cfg.custom.model, tier: 'free' }]
+            : [])
+        ]
+      : meta.models;
+
     const provObj = {
       id: pId,
       name: meta.name,
@@ -256,13 +266,13 @@ function getProviderStatusList(profileId = 'prof_default') {
       masked_key: masked,
       customModel: pId === 'custom' ? (cfg.custom?.model || '') : (cfg.defaultModels?.[pId] || undefined),
       custom_model: pId === 'custom' ? (cfg.custom?.model || '') : (cfg.defaultModels?.[pId] || undefined),
-      defaultModel: cfg.defaultModels?.[pId] || (meta.models?.[0]?.rawId || meta.models?.[0]?.id || ''),
-      modelObjects: meta.models,
-      models: meta.models.map(m => m.rawId || m.id)
+      defaultModel: cfg.defaultModels?.[pId] || (effectiveModels?.[0]?.rawId || effectiveModels?.[0]?.id || ''),
+      modelObjects: effectiveModels,
+      models: effectiveModels.map(m => m.rawId || m.id)
     };
     list.push(provObj);
 
-    for (const m of meta.models) {
+    for (const m of effectiveModels) {
       allModels.push({
         id: m.id,
         rawId: m.rawId || m.id,

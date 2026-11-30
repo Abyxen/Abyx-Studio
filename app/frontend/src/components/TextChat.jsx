@@ -2534,11 +2534,7 @@ function TextChat({
                             role="menuitem"
                             className={`chat-model-menu-item ${isCloudSelected ? "selected" : ""}`}
                             onMouseEnter={() => setActiveSubmenu("cloud")}
-                            onClick={() => {
-                              setSelectedModel("auto");
-                              setShowModelMenu(false);
-                              setActiveSubmenu(null);
-                            }}
+                            onClick={() => setActiveSubmenu(activeSubmenu === "cloud" ? null : "cloud")}
                             style={{
                               display: "flex",
                               alignItems: "center",
@@ -2598,8 +2594,19 @@ function TextChat({
                                 zIndex: 110
                               }}
                             >
-                              <div style={{ padding: "4px 8px 8px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)" }}>
-                                CLOUD AI PROVIDERS
+                              <div style={{ padding: "4px 8px 8px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <span>CLOUD AI PROVIDERS</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedModel("auto");
+                                    setShowModelMenu(false);
+                                    setActiveSubmenu(null);
+                                  }}
+                                  style={{ background: "rgba(96,165,250,0.16)", color: "#60a5fa", border: "none", borderRadius: 6, padding: "2px 8px", fontSize: 10.5, fontWeight: 600, cursor: "pointer" }}
+                                >
+                                  Use Auto
+                                </button>
                               </div>
 
                               {/* Pollinations Free tier */}
@@ -2711,105 +2718,6 @@ function TextChat({
                         </div>
                       );
                     })()}
-
-                    {/* 3. THINKING EFFORT (Image 4) */}
-                    <div style={{ position: "relative", marginTop: "4px" }}>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="chat-model-menu-item"
-                        onMouseEnter={() => setActiveSubmenu("thinking_effort")}
-                        onClick={() => setActiveSubmenu(activeSubmenu === "thinking_effort" ? null : "thinking_effort")}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          padding: "9px 11px",
-                          borderRadius: "12px",
-                          background: activeSubmenu === "thinking_effort" ? "rgba(255,255,255,0.06)" : "transparent",
-                          cursor: "pointer",
-                          width: "100%",
-                          textAlign: "left"
-                        }}
-                      >
-                        <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                            <Brain size={14} style={{ color: "#a78bfa", flexShrink: 0 }} />
-                            <span style={{ fontSize: "13.5px", fontWeight: 600, color: "#ededed" }}>
-                              Thinking effort
-                            </span>
-                            <span className="chat-model-menu-tag pro">
-                              {thinkingEffort}
-                            </span>
-                          </div>
-                          <span style={{ fontSize: "11px", color: "rgba(255,255,255,0.45)", lineHeight: "1.3", paddingLeft: "20px" }}>
-                            Reasoning budget: {thinkingEffort.toUpperCase()}
-                          </span>
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                          <ChevronRight size={14} color="rgba(255,255,255,0.4)" />
-                        </div>
-                      </button>
-
-                      {/* Submenu Flyout for Thinking Effort */}
-                      {activeSubmenu === "thinking_effort" && (
-                        <div
-                          style={{
-                            position: "static",
-                            marginTop: "6px",
-                            width: "100%",
-                            background: "rgba(20, 20, 24, 0.98)",
-                            backdropFilter: "blur(20px)",
-                            WebkitBackdropFilter: "blur(20px)",
-                            border: "1px solid rgba(255, 255, 255, 0.1)",
-                            borderRadius: "14px",
-                            boxShadow: "0 18px 45px rgba(0, 0, 0, 0.5)",
-                            padding: "8px",
-                            zIndex: 120
-                          }}
-                        >
-                          <div style={{ padding: "4px 8px 8px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                            <span>Thinking effort</span>
-                            <span style={{ fontSize: "10px", opacity: 0.6 }}>ⓘ</span>
-                          </div>
-                          {[
-                            { id: "low", label: "Low", desc: "Fast reasoning, minimal tokens" },
-                            { id: "medium", label: "Medium", desc: "Standard step-by-step reasoning" },
-                            { id: "high", label: "High", desc: "Deep multi-stage deliberation" }
-                          ].map((eff) => (
-                            <button
-                              key={eff.id}
-                              type="button"
-                              onClick={() => {
-                                setThinkingEffort(eff.id);
-                                localStorage.setItem("abyx_thinking_effort", eff.id);
-                                setActiveSubmenu(null);
-                              }}
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                width: "100%",
-                                padding: "8px 10px",
-                                borderRadius: "8px",
-                                background: thinkingEffort === eff.id ? "rgba(167, 139, 250, 0.15)" : "transparent",
-                                border: thinkingEffort === eff.id ? "1px solid rgba(167, 139, 250, 0.3)" : "1px solid transparent",
-                                cursor: "pointer",
-                                color: "#ededed",
-                                marginBottom: "3px",
-                                textAlign: "left"
-                              }}
-                            >
-                              <div>
-                                <div style={{ fontSize: "12.5px", fontWeight: thinkingEffort === eff.id ? 600 : 400 }}>{eff.label}</div>
-                                <div style={{ fontSize: "10px", color: "rgba(255,255,255,0.4)" }}>{eff.desc}</div>
-                              </div>
-                              {thinkingEffort === eff.id && <Check size={14} color="#a78bfa" />}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
 
                     {status.ready && (
                       <>
