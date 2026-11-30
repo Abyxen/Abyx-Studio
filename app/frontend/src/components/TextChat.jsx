@@ -29,6 +29,7 @@ import HarnessControlsDrawer from "./HarnessControlsDrawer";
 import katex from "katex";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
+import "../styles/abyx.css";
 import { MarkdownRenderer } from "./chat/markdown";
 import { inferFilenameFromPrompt } from "./chat/filenames";
 import { copyText } from "./chat/useClipboard";
@@ -2360,6 +2361,8 @@ function TextChat({
                     bottom: "calc(100% + 8px)",
                     top: "auto",
                     left: 0,
+                    right: "auto",
+                    maxWidth: "calc(100vw - 24px)",
                     zIndex: 100,
                   }}
                 >
@@ -2367,7 +2370,9 @@ function TextChat({
                     className="chat-model-menu"
                     role="menu"
                     style={{
-                      width: "320px",
+                      position: "static",
+                      width: "min(340px, calc(100vw - 24px))",
+                      maxHeight: "min(440px, 65vh)",
                       padding: "8px",
                       borderRadius: "16px",
                       background: "rgba(22, 22, 24, 0.96)",
@@ -2375,7 +2380,8 @@ function TextChat({
                       WebkitBackdropFilter: "blur(20px)",
                       border: "1px solid rgba(255, 255, 255, 0.08)",
                       boxShadow: "0 18px 45px rgba(0, 0, 0, 0.5)",
-                      overflow: "visible",
+                      overflowY: "auto",
+                      overflowX: "hidden",
                     }}
                   >
                     <div style={{ padding: "6px 10px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)", letterSpacing: "0.4px" }}>
@@ -2443,12 +2449,10 @@ function TextChat({
                       {activeSubmenu === "local" && (
                         <div
                           style={{
-                            position: "absolute",
-                            left: "calc(100% + 8px)",
-                            bottom: 0,
-                            top: "auto",
-                            width: "280px",
-                            maxHeight: "360px",
+                            position: "static",
+                            marginTop: "6px",
+                            width: "100%",
+                            maxHeight: "220px",
                             overflowY: "auto",
                             background: "rgba(22, 22, 24, 0.98)",
                             backdropFilter: "blur(20px)",
@@ -2579,12 +2583,10 @@ function TextChat({
                           {activeSubmenu === "cloud" && (
                             <div
                               style={{
-                                position: "absolute",
-                                left: "calc(100% + 8px)",
-                                bottom: 0,
-                                top: "auto",
-                                width: "280px",
-                                maxHeight: "360px",
+                                position: "static",
+                                marginTop: "6px",
+                                width: "100%",
+                                maxHeight: "220px",
                                 overflowY: "auto",
                                 background: "rgba(22, 22, 24, 0.98)",
                                 backdropFilter: "blur(20px)",
@@ -2753,11 +2755,9 @@ function TextChat({
                       {activeSubmenu === "thinking_effort" && (
                         <div
                           style={{
-                            position: "absolute",
-                            left: "calc(100% + 8px)",
-                            bottom: 0,
-                            top: "auto",
-                            width: "240px",
+                            position: "static",
+                            marginTop: "6px",
+                            width: "100%",
                             background: "rgba(20, 20, 24, 0.98)",
                             backdropFilter: "blur(20px)",
                             WebkitBackdropFilter: "blur(20px)",

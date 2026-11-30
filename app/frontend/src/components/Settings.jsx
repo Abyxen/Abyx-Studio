@@ -21,6 +21,9 @@ import { THEMES } from "../themes";
 import CloudProviders from "./CloudProviders";
 import ProjectsManager from "./ProjectsManager";
 import UsageDashboard from "./UsageDashboard";
+const RunsView = React.lazy(() => import("./mission/RunsView"));
+const CapabilitiesView = React.lazy(() => import("./mission/CapabilitiesView"));
+const ModelsProvidersView = React.lazy(() => import("./mission/ModelsProvidersView"));
 import "../styles/settings.css";
 
 const ASPECT_RATIOS = [
@@ -33,6 +36,8 @@ const ASPECT_RATIOS = [
 const SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "agent", label: "Agent & Studio" },
+  { id: "runs", label: "Runs" },
+  { id: "capabilities", label: "Capabilities" },
   { id: "image", label: "Image generation" },
   { id: "text", label: "Text generation" },
   { id: "speech", label: "Speech" },
@@ -1554,11 +1559,18 @@ function Settings({
   const renderSection = () => {
     switch (activeSection) {
       case "agent": return renderAgentStudioSettings();
+      case "runs": return <React.Suspense fallback={<div>Loading runs...</div>}><RunsView /></React.Suspense>;
+      case "capabilities": return <React.Suspense fallback={<div>Loading capabilities...</div>}><CapabilitiesView /></React.Suspense>;
       case "image": return renderImageSettings();
       case "text": return renderTextSettings();
       case "speech": return renderSpeechSettings();
       case "tts": return renderTtsSettings();
-      case "providers": return <CloudProviders showAlert={showAlert} showConfirm={showConfirm} setActiveTab={onNavigateToChat ? () => onNavigateToChat() : undefined} onSelectModel={setActiveModel} />;
+      case "providers": return (
+        <>
+          <CloudProviders showAlert={showAlert} showConfirm={showConfirm} setActiveTab={onNavigateToChat ? () => onNavigateToChat() : undefined} onSelectModel={setActiveModel} />
+          <React.Suspense fallback={null}><ModelsProvidersView /></React.Suspense>
+        </>
+      );
       case "projects": return <ProjectsManager showAlert={showAlert} onNavigateToChat={onNavigateToChat} onActiveWorkspaceChanged={onActiveWorkspaceChanged} />;
       case "usage": return <UsageDashboard showAlert={showAlert} showConfirm={showConfirm} />;
       default: return renderAppearanceSettings();
