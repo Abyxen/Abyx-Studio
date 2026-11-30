@@ -237,6 +237,7 @@ const LLM_MODELS = ensureWritableDir(path.join(ROOT, "app", "llm-models"), "llm-
 const CHAT_HISTORY = ensureWritableDir(path.join(ROOT, "app", "chat-history"), "chat-history");
 const LLM_BACKEND_PATHS = {
   winCuda: resolveBinary(path.join("llm-backend", "win", "cuda", "llama-server.exe")),
+  winPrismCuda: resolveBinary(path.join("llm-backend", "win", "prism-cuda", "llama-server.exe")),
   winVulkan: resolveBinary(path.join("llm-backend", "win", "vulkan", "llama-server.exe")),
   winSycl: resolveBinary(path.join("llm-backend", "win", "sycl", "llama-server.exe")),
   winHip: resolveBinary(path.join("llm-backend", "win", "hip", "llama-server.exe")),
@@ -2089,6 +2090,7 @@ function getAllLlmBackendCandidates() {
   if (systemPath) add("system", systemPath, "System llama.cpp", false);
   if (osPlatform === "win32") {
     add("cuda", LLM_BACKEND_PATHS.winCuda, "Auto (CUDA/CPU)");
+    add("prism-cuda", LLM_BACKEND_PATHS.winPrismCuda, "PrismML Ternary (CUDA)");
     add("hip", LLM_BACKEND_PATHS.winHip, "Auto (HIP/CPU)");
     add("vulkan", LLM_BACKEND_PATHS.winVulkan, "Auto (Vulkan/CPU)");
     add("sycl", LLM_BACKEND_PATHS.winSycl, "Auto (SYCL/CPU)");
@@ -2111,7 +2113,7 @@ function getLlmBackendProbe(force = false) {
 
   const probed = getAllLlmBackendCandidates().map(probeLlmBackend);
   const priority = osPlatform === "win32"
-    ? { system: -1, cuda: 0, hip: 1, vulkan: 2, sycl: 3, metal: 4, cpu: 9 }
+    ? { system: -1, cuda: 0, hip: 1, vulkan: 2, sycl: 3, metal: 4, "prism-cuda": 8, cpu: 9 }
     : osPlatform === "darwin"
       ? { system: -1, metal: 0, cpu: 9 }
       : { system: -1, cuda: 0, rocm: 1, sycl: 2, cpu: 3, vulkan: 4 };
@@ -4807,7 +4809,10 @@ async function startLlm(settings = {}) {
     throw new Error("llama.cpp is not installed. Run the platform setup script to install the text backend.");
   }
   const persistedSettings = getLlmModelSettings(filename);
-  const preferredBackend = String(settings.preferredBackend || persistedSettings.preferredBackend || "").toLowerCase();
+  const isPrismTernary = /ptq1_0|pq2_0|bonsai/i.test(filename);
+  const preferredBackend = isPrismTernary
+    ? "prism-cuda"
+    : String(settings.preferredBackend || persistedSettings.preferredBackend || "").toLowerCase();
   const sortedCandidates = preferredBackend
     ? [...candidates].sort((a, b) => {
         if (a.key === preferredBackend && b.key !== preferredBackend) return -1;
