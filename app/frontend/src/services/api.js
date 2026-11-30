@@ -559,8 +559,12 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       console.warn("Failed to parse EventStream JSON:", eventText, err);
       return false;
     }
-    if (parsed.error) {
-      throw new Error(typeof parsed.error === "string" ? parsed.error : parsed.error.message || "The text model returned a streaming error.");
+    if (parsed.error || parsed.type === "error") {
+      throw new Error(
+        typeof parsed.error === "string"
+          ? parsed.error
+          : parsed.error?.message || parsed.message || "The text model returned a streaming error."
+      );
     }
     if (eventName === "routed_model") {
       routedModel = parsed;
