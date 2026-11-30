@@ -289,6 +289,35 @@ class ModelRouter {
     }
 
     const effectiveModel = model === 'auto' ? this.defaultModel : model;
+
+    // Direct cloud / custom OpenAI-compatible routing when explicitly selected (e.g. custom/auto)
+    if (typeof effectiveModel === 'string' && effectiveModel.startsWith('custom/')) {
+      const customEndpoint = providerRegistry.getCustomEndpointConfig(profileId);
+      const customKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'custom') : '';
+      if (!customEndpoint?.baseUrl) {
+        throw new Error('Custom endpoint URL is not configured.');
+      }
+      const targetModel = effectiveModel.slice('custom/'.length) || 'auto';
+      const cloudRes = await this._callOpenAICompatible({
+        url: `${customEndpoint.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+        apiKey: customKey || '',
+        model: targetModel,
+        messages: finalMessages,
+        temperature: effectiveTemp,
+        maxTokens: effectiveMaxTokens,
+        tools,
+        provider: 'custom',
+        signal
+      });
+      return {
+        ...cloudRes,
+        targetBackend: 'cloud',
+        isMoe: false,
+        engineLabel: `[Engine: Custom (${customEndpoint.baseUrl})]`,
+        durationMs: Date.now() - startMs
+      };
+    }
+
     const routing = detectIfMoe({ model: effectiveModel, path: modelPath, architecture });
     const targetBackend = routing.targetBackend;
     console.log(`[MODEL_ROUTER] ${routing.engineLabel} model="${effectiveModel}" (${routing.reason})`);
@@ -361,6 +390,7 @@ class ModelRouter {
         messages: finalMessages,
         temperature: effectiveTemp,
         maxTokens: effectiveMaxTokens,
+        tools,
         profileId,
         signal
       });
@@ -587,7 +617,28 @@ class ModelRouter {
   /**
    * Fallback to configured cloud providers if available
    */
-  async _callCloudFallback({ model, messages, temperature, maxTokens, profileId, signal }) {
+  async _callCloudFallback({ model, messages, temperature, maxTokens, tools = null, profileId, signal }) {
+    // Check Custom Endpoint (e.g., FreeLLMAPI proxy)
+    try {
+      const customEndpoint = providerRegistry.getCustomEndpointConfig(profileId);
+      const customKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'custom') : null;
+      if (customEndpoint?.baseUrl && customKey) {
+        return await this._callOpenAICompatible({
+          url: `${customEndpoint.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+          apiKey: customKey,
+          model: model && model.startsWith('custom/') ? model.slice(7) : 'auto',
+          messages,
+          temperature,
+          maxTokens,
+          tools,
+          provider: 'custom',
+          signal
+        });
+      }
+    } catch (e) {
+      console.warn('[MODEL_ROUTER] Custom endpoint fallback failed:', e.message);
+    }
+
     // Check Groq
     const groqKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'groq') : null;
     if (groqKey) {
@@ -649,56 +700,47 @@ class ModelRouter {
   }
 
   /**
-   * Generic OpenAI-compatible HTTPS caller
+   * Generic OpenAI-compatible HTTP/HTTPS caller with tool-calling support
    */
-  async _callOpenAICompatible({ url, apiKey, model, messages, temperature, maxTokens, provider, signal }) {
-    const payload = JSON.stringify({
+  async _callOpenAICompatible({ url, apiKey, model, messages, temperature, maxTokens, tools = null, provider, signal }) {
+    const bodyObj = {
       model,
       messages,
       temperature,
-      max_tokens: maxTokens
+      max_tokens: maxTokens,
+      stream: false
+    };
+    if (Array.isArray(tools) && tools.length > 0) {
+      bodyObj.tools = tools;
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey && String(apiKey).trim()) {
+      headers['Authorization'] = `Bearer ${String(apiKey).trim()}`;
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj),
+      signal: signal || AbortSignal.timeout(45000)
     });
-
-    const parsedUrl = new URL(url);
-
-    return new Promise((resolve, reject) => {
-      const req = https.request(parsedUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Length': Buffer.byteLength(payload)
-        },
-        timeout: 45000
-      }, (res) => {
-        let data = '';
-        res.on('data', c => data += c);
-        res.on('end', () => {
-          if (res.statusCode !== 200) {
-            return reject(new Error(`${provider} returned HTTP ${res.statusCode}: ${data.slice(0, 200)}`));
-          }
-          try {
-            const parsed = JSON.parse(data);
-            const content = parsed.choices?.[0]?.message?.content || '';
-            resolve({
-              content,
-              text: content,
-              reasoning: parsed.choices?.[0]?.message?.reasoning_content || '',
-              model,
-              provider,
-              usage: parsed.usage
-            });
-          } catch (e) {
-            reject(e);
-          }
-        });
-      });
-
-      req.on('error', reject);
-      if (signal) signal.addEventListener('abort', () => req.destroy());
-      req.write(payload);
-      req.end();
-    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`${provider} returned HTTP ${res.status}: ${text.slice(0, 200)}`);
+    }
+    const parsed = JSON.parse(text);
+    const msg = parsed.choices?.[0]?.message || {};
+    const content = msg.content || '';
+    return {
+      choices: parsed.choices || [{ message: { role: 'assistant', content, tool_calls: msg.tool_calls || [] } }],
+      content,
+      text: content,
+      reasoning: msg.reasoning_content || '',
+      tool_calls: msg.tool_calls || [],
+      model: parsed.model || model,
+      provider,
+      usage: parsed.usage
+    };
   }
 
   /**
