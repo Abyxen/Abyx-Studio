@@ -555,7 +555,7 @@ function TextChat({
   const [status, setStatus] = useState({ ready: false, running: false, settings: {} });
   const [selectedModel, setSelectedModel] = useState(() => {
     const saved = localStorage.getItem("selectedLlmModel");
-    if (!saved || saved === "auto" || saved === "cloud") return "local";
+    if (!saved || saved === "auto" || saved === "cloud" || saved === "local") return "";
     return saved;
   });
   const [cloudProviders, setCloudProviders] = useState([]);
@@ -1857,6 +1857,7 @@ function TextChat({
       const processed = processMessageContent(response.content || rawAssistantText || assistantText, response.reasoningContent || assistantReasoning);
       const finalAssistantMessage = {
         role: "assistant",
+        model: response.model || (isCloudSpecific ? selectedModel : (status.settings?.model || selectedModel || "")),
         content: processed.content,
         reasoning: processed.reasoning,
         thinkingDuration: finalThinkingDuration,
@@ -2160,6 +2161,7 @@ function TextChat({
 
       const finalAssistantMessage = {
         role: "assistant",
+        model: response.model || (isCloudSpecific ? selectedModel : (status.settings?.model || selectedModel || "")),
         content: processed.content,
         reasoning: processed.reasoning,
         generationStats: {
@@ -2205,16 +2207,25 @@ function TextChat({
 
   const hasMessages = messages.length > 0;
   const isCloudSpecific = Boolean(selectedModel && (selectedModel.includes("/") || selectedModel.startsWith("gpt-") || selectedModel.startsWith("claude-") || selectedModel.startsWith("gemini-") || selectedModel.startsWith("deepseek-") || selectedModel === "cloud_auto"));
-  const isExplicitLocal = !isCloudSpecific;
+  const isExplicitLocal = Boolean(selectedModel && !isCloudSpecific && selectedModel !== "local");
+  const isNoModelSelected = !selectedModel || selectedModel === "local";
   const isCloudSelected = isCloudSpecific;
   const isAuto = false;
-  const isChatAvailable = Boolean(status.ready || isCloudSelected || models.length > 0 || isExplicitLocal);
+  const isChatAvailable = Boolean(!isNoModelSelected || status.ready);
 
-  // Shows what is actually loaded or selected
-  const modelLabel = isExplicitLocal
-    ? `Local: ${(selectedModel === "local" ? (status.settings?.model || "AbyxV2 9B") : selectedModel).replace(/\.gguf$/i, "")}`
-    : `Cloud: ${selectedModel.split("/").pop()}`;
-  const dotColor = isExplicitLocal ? "#4ade80" : "#38bdf8";
+  // Shows what is actually loaded or selected (never a fake default)
+  const modelLabel = isNoModelSelected
+    ? (status.ready && status.settings?.model ? status.settings.model.replace(/\.gguf$/i, "") : "Select model")
+    : isExplicitLocal
+      ? selectedModel.replace(/\.gguf$/i, "")
+      : selectedModel.startsWith("custom/")
+        ? `FreeLLMAPI: ${selectedModel.split("/").slice(1).join("/")}`
+        : selectedModel.split("/").pop();
+  const dotColor = (isNoModelSelected && !status.ready)
+    ? "#94a3b8"
+    : (isExplicitLocal || (isNoModelSelected && status.ready))
+      ? "#4ade80"
+      : "#38bdf8";
 
   const currentModelName = String(selectedModel || status.settings?.model || "").toLowerCase();
   const modelContextLimit = currentModelName.includes("inkling") ? 8192 :
@@ -2385,7 +2396,7 @@ function TextChat({
                     }}
                   >
                     <div style={{ padding: "6px 10px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)", letterSpacing: "0.4px" }}>
-                      AI Execution Mode
+                      Select model
                     </div>
 
                     {/* 1. LOCAL (OFFLINE GPU) */}
@@ -2395,14 +2406,7 @@ function TextChat({
                         role="menuitem"
                         className={`chat-model-menu-item ${isExplicitLocal ? "selected" : ""}`}
                         onMouseEnter={() => setActiveSubmenu("local")}
-                        onClick={() => {
-                          setSelectedModel("local");
-                          if (!status.ready && models.length > 0) {
-                            handleModelChange(models[0].filename);
-                          }
-                          setShowModelMenu(false);
-                          setActiveSubmenu(null);
-                        }}
+                        onClick={() => setActiveSubmenu(activeSubmenu === "local" ? null : "local")}
                         style={{
                           display: "flex",
                           alignItems: "center",
@@ -2594,19 +2598,8 @@ function TextChat({
                                 zIndex: 110
                               }}
                             >
-                              <div style={{ padding: "4px 8px 8px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                                <span>CLOUD AI PROVIDERS</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedModel("auto");
-                                    setShowModelMenu(false);
-                                    setActiveSubmenu(null);
-                                  }}
-                                  style={{ background: "rgba(96,165,250,0.16)", color: "#60a5fa", border: "none", borderRadius: 6, padding: "2px 8px", fontSize: 10.5, fontWeight: 600, cursor: "pointer" }}
-                                >
-                                  Use Auto
-                                </button>
+                              <div style={{ padding: "4px 8px 8px 8px", fontSize: "11px", fontWeight: 600, color: "rgba(255,255,255,0.45)" }}>
+                                CLOUD AI PROVIDERS
                               </div>
 
                               {/* Pollinations Free tier */}
@@ -3188,7 +3181,7 @@ function TextChat({
                                     {message.routedModel.selectedModelName || message.routedModel.selectedModel} ({message.routedModel.providerName || "Cloud"}) ·
                                   </span>
                                 )}
-                                {(message.model || message.generationStats.model || status.settings?.model || "AbyxV2 9B").replace(/\.gguf$/i, "")} · {formatGenerationTime(message.generationStats.seconds)} · {message.generationStats.tokens} tokens · {(Number(message.generationStats.tokensPerSecond) || 0).toFixed(1)} tok/s
+                                {(message.model || message.generationStats.model || message.routedModel?.selectedModel || (status.ready ? status.settings?.model : "") || "Model").replace(/\.gguf$/i, "")} · {formatGenerationTime(message.generationStats.seconds)} · {message.generationStats.tokens} tokens · {(Number(message.generationStats.tokensPerSecond) || 0).toFixed(1)} tok/s
                               </>
                             )}
                           </div>
