@@ -18,14 +18,10 @@ set LLM_CPU_BACKEND=%APP%\llm-backend\win\cpu\llama-server.exe
 set SPEECH_BACKEND=%APP%\speech-backend\win\cpu\whisper-cli.exe
 set TTS_RUNTIME=%APP%\tts-runtime\node_modules\kokoro-js
 set SERVE=%~dp0scripts\server\serve.cjs
-set RUST_HARNESS=%~dp0rust-harness\target\release\abyx-harness.exe
 if "%FRONTEND_PORT%"=="" set FRONTEND_PORT=1420
 if "%LLM_PORT%"=="" set LLM_PORT=10086
 set SETUP_REASON=
 set SETUP_MODE=Repair
-
-:: -- Fast path: Rust Harness + built UI ---------------------------------------
-if /I not "%~1"=="--node" if exist "%RUST_HARNESS%" if exist "%DIST%" goto :launch_rust
 
 :: -- First-time setup check ----------------------------------------------------
 if not exist "%APP%\tools\node-win" set SETUP_MODE=First-Time Setup
@@ -130,26 +126,6 @@ echo  ============================================================
 echo.
 
 "%NODE%" --experimental-sqlite "%SERVE%"
-exit /b %ERRORLEVEL%
-
-:launch_rust
-set "REQUESTED_FRONTEND_PORT=%FRONTEND_PORT%"
-call :resolve_frontend_port
-if errorlevel 1 exit /b 1
-if not "%FRONTEND_PORT%"=="%REQUESTED_FRONTEND_PORT%" echo  Frontend port %REQUESTED_FRONTEND_PORT% is busy; using %FRONTEND_PORT% instead.
-
-echo.
-echo  ============================================================
-echo   ABYX UNIFIED AI STUDIO    ^|  Rust Harness
-echo   Web UI:     http://localhost:%FRONTEND_PORT%
-echo   MoE Engine: Strata (port 8080, k8v4, 64k context)
-echo.
-echo   Press Ctrl+C in this window to stop.
-echo  ============================================================
-echo.
-
-start /b cmd /c "timeout /t 1 >nul && start http://localhost:%FRONTEND_PORT%"
-"%RUST_HARNESS%" --port %FRONTEND_PORT%
 exit /b %ERRORLEVEL%
 
 :resolve_frontend_port
