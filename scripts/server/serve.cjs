@@ -16,6 +16,8 @@ const { validateLocalRequest, redactError, isLoopbackHost } = require("../../sec
 const { detectIfMoe } = require("../../agent/moe_detector");
 const StrataAdapter = require("../../providers/strata_adapter");
 const strataAdapter = new StrataAdapter({ port: readPort(process.env.STRATA_PORT, 8080) });
+const { MemoryManager } = require("../../agent/memory/memory_manager");
+const { augmentMessagesWithLearnedMemory, learnFromInteraction } = require("../../services/self_learning");
 
 // Safe crash guards for unhandled network resets and rejections
 process.on("uncaughtException", (err) => {
@@ -4625,6 +4627,9 @@ function chooseAutoContext(modelFilename, isGpu) {
     if (isVisionModel) {
       return Math.min(8192, gpuBudgetGb >= 2.5 ? 8192 : 4096);
     }
+    if (/ptq1_0|pq2_0|bonsai/i.test(lowerFilename)) {
+      return vramGb >= 7.5 ? 16384 : 8192;
+    }
     if (gpuBudgetGb < 1.5) return 8192;
     if (gpuBudgetGb < 3.0) return Math.min(maxFastContext, 32768);
     return Math.min(maxFastContext, 65536);
@@ -8071,11 +8076,30 @@ function getServedLlmModelId() {
   return raw;
 }
 
+let chatMemoryManager = null;
+function getChatMemoryManager() {
+  if (!chatMemoryManager) {
+    try {
+      chatMemoryManager = new MemoryManager({ workspaceRoot: ROOT });
+    } catch (_) {
+      chatMemoryManager = null;
+    }
+  }
+  return chatMemoryManager;
+}
+
 async function doLlmChat(req, res, body, retryCount = 0, routedModelInfo = null) {
   try {
     const isStream = body.stream === true;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-    const webAugmentation = await augmentMessagesWithWebSearch(rawMessages, body);
+    const memoryMgr = getChatMemoryManager();
+    const activeProjectId = workspaceService?.getActiveWorkspace?.()?.id || "default_project";
+    const memoryAugmented = augmentMessagesWithLearnedMemory(rawMessages, {
+      memoryManager: memoryMgr,
+      projectId: activeProjectId
+    });
+    const lastUserMsg = [...rawMessages].reverse().find(m => m?.role === "user")?.content || "";
+    const webAugmentation = await augmentMessagesWithWebSearch(memoryAugmented, body);
     const isStrata = llmSettings.backendBinary === "strata";
     const requestData = JSON.stringify({
       model: getServedLlmModelId(),
@@ -8231,6 +8255,15 @@ async function doLlmChat(req, res, body, retryCount = 0, routedModelInfo = null)
                   requestType: "chat"
                 });
               } catch (_) {}
+              try {
+                learnFromInteraction({
+                  userMessage: lastUserMsg,
+                  assistantReply: localResponseAccumulator,
+                  memoryManager: memoryMgr,
+                  projectId: activeProjectId,
+                  verified: false
+                });
+              } catch (_) {}
             }
           } finally {
             clearInterval(keepAlive);
@@ -8279,6 +8312,15 @@ async function doLlmChat(req, res, body, retryCount = 0, routedModelInfo = null)
     } else {
       try {
         const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, JSON.parse(requestData), 300000);
+        try {
+          learnFromInteraction({
+            userMessage: lastUserMsg,
+            assistantReply: result?.choices?.[0]?.message?.content || "",
+            memoryManager: memoryMgr,
+            projectId: activeProjectId,
+            verified: false
+          });
+        } catch (_) {}
         if (webAugmentation.webSources.length) {
           result.web_sources = webAugmentation.webSources;
         }

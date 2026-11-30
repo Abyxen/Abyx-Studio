@@ -11,6 +11,9 @@ const { AgentRunStatus } = require('../agent/types');
 const EventStore = require('../agent/event_store');
 const TaskStore = require('../agent/task_store');
 const PathGuard = require('../agent/path_guard');
+const ExecutionLogger = require('../agent/execution_logger');
+const { MemoryManager } = require('../agent/memory/memory_manager');
+const { augmentMessagesWithLearnedMemory, learnFromInteraction } = require('../services/self_learning');
 const SandboxManager = require('../agent/security/sandbox_manager');
 const providerRegistry = require('../providers/registry');
 const { handleHarnessRoutes } = require('../scripts/server/harness_routes.cjs');
@@ -161,5 +164,30 @@ test('Harness HTTP routes support idempotent POST /api/agent/runs, SSE replay, p
   } finally {
     server.close();
     try { fs.rmSync(tmpWs, { recursive: true, force: true, maxRetries: 3 }); } catch (_) {}
+  }
+});
+
+test('ExecutionLogger.getRun and Self-Learning memory loop recall user preferences', () => {
+  assert.equal(typeof ExecutionLogger.getRun, 'function');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'abyx-learn-'));
+  const mm = new MemoryManager({ workspaceRoot: tmpDir, dbPath: ':memory:' });
+  try {
+    const learnRes = learnFromInteraction({
+      userMessage: 'Remember: I prefer concise TypeScript examples using vitest.',
+      assistantReply: 'Got it, I will use concise TypeScript and vitest.',
+      memoryManager: mm,
+      projectId: 'proj_1'
+    });
+    assert.equal(learnRes.learned, 1);
+
+    const augmented = augmentMessagesWithLearnedMemory(
+      [{ role: 'user', content: 'Write a TypeScript vitest example for me' }],
+      { memoryManager: mm, projectId: 'proj_1' }
+    );
+    assert.equal(augmented[0].role, 'system');
+    assert.ok(augmented[0].content.includes('vitest'));
+  } finally {
+    mm.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 }); } catch (_) {}
   }
 });

@@ -125,6 +125,10 @@ class ExecutionLogger {
     return null;
   }
 
+  static getRun(runId, profileId = 'prof_default') {
+    return ExecutionLogger.loadRun(runId, profileId);
+  }
+
   /**
    * Lists the most recent agent execution runs
    */
