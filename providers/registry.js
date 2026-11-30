@@ -275,13 +275,13 @@ class ProviderRegistry {
   /**
    * Unified stream chat dispatcher across all modular adapters
    */
-  async streamChat({ model, messages, temperature = 0.4, maxTokens = 4096, signal, onChunk, onReasoning, onFinish, profileId = 'prof_default', options = {} }) {
+  async streamChat({ providerId: explicitProviderId = null, model, messages, temperature = 0.4, maxTokens = 4096, signal, onChunk, onReasoning, onFinish, profileId = 'prof_default', options = {} }) {
     if (!model) {
       throw new Error('Model identifier is required for execution');
     }
 
     // Determine target provider
-    let providerId = 'ollama';
+    let providerId = explicitProviderId ? String(explicitProviderId).toLowerCase().trim() : 'ollama';
     let targetModel = model;
 
     if (model.startsWith('gpt-') || model.startsWith('o1') || model.startsWith('o3')) {
