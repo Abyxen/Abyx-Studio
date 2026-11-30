@@ -4573,14 +4573,14 @@ function chooseAutoContext(modelFilename, isGpu) {
   } catch (_) {}
 
   const lowerFilename = String(modelFilename || "").toLowerCase();
-  // Abyx 9B context tuning: calibrate based on hardware VRAM to prevent OOM
+  // Abyx context tuning: 64k (65536) with q8_0 KV cache & flash attention
   if (lowerFilename.includes("abyx")) {
     let vram = 0;
     try { vram = getGpuInfo()?.vram_gb || 0; } catch (_) {}
-    if (vram > 0 && vram <= 8.5) return 32768; // 8GB VRAM (e.g. RTX 5060 Laptop): 32k context is stable and optimal
+    if (vram > 0 && vram <= 8.5) return 65536; // 8GB VRAM (e.g. RTX 5060 Laptop): 64k context with q8_0 KV cache
     if (vram > 8.5 && vram <= 16.5) return 65536; // 12-16GB VRAM: 64k
     if (vram > 16.5) return 131072; // 24GB+ VRAM: 128k
-    return 32768;
+    return 65536;
   }
   const isVisionModel = isVisionModelFilename(lowerFilename);
   let projectorSizeGb = 0;
