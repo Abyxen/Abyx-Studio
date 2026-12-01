@@ -11,6 +11,7 @@ const https = require('node:https');
 const os = require('node:os');
 const { exec } = require('node:child_process');
 const credentialStore = require('../security/credential_store');
+const providerRegistry = require('../providers/registry');
 const { detectIfMoe } = require('./moe_detector');
 const StrataAdapter = require('../providers/strata_adapter');
 
@@ -42,17 +43,20 @@ class InferenceQueue {
         resolve,
         reject,
         signal,
-        enqueuedAt: Date.now()
+        enqueuedAt: Date.now(),
+        abortHandler: null
       };
 
       if (signal) {
-        signal.addEventListener('abort', () => {
+        item.abortHandler = () => {
           const idx = this.queue.indexOf(item);
           if (idx !== -1) {
             this.queue.splice(idx, 1);
+            signal.removeEventListener('abort', item.abortHandler);
             reject(new Error('Inference request cancelled in queue'));
           }
-        }, { once: true });
+        };
+        signal.addEventListener('abort', item.abortHandler, { once: true });
       }
 
       this.queue.push(item);
@@ -64,6 +68,7 @@ class InferenceQueue {
     while (this.active < this.concurrency && this.queue.length > 0) {
       const item = this.queue.shift();
       if (item.signal?.aborted) {
+        item.signal.removeEventListener('abort', item.abortHandler);
         item.reject(new Error('Inference request cancelled in queue'));
         continue;
       }
@@ -71,11 +76,13 @@ class InferenceQueue {
       this.active++;
       item.taskFn()
         .then(res => {
+          item.signal?.removeEventListener('abort', item.abortHandler);
           this.active--;
           item.resolve(res);
           this._drain();
         })
         .catch(err => {
+          item.signal?.removeEventListener('abort', item.abortHandler);
           this.active--;
           item.reject(err);
           this._drain();
@@ -290,9 +297,34 @@ class ModelRouter {
 
     const effectiveModel = model === 'auto' ? this.defaultModel : model;
 
+    const requestedCloudProvider = this._getExplicitCloudProvider(effectiveModel);
+    if (requestedCloudProvider) {
+      const cloudResult = await this._callCloudFallback({
+        model: effectiveModel,
+        messages: finalMessages,
+        temperature: effectiveTemp,
+        maxTokens: effectiveMaxTokens,
+        tools,
+        profileId,
+        signal
+      });
+      if (!cloudResult) {
+        throw new Error(`The selected ${requestedCloudProvider} provider is not configured for agent tool execution.`);
+      }
+      return {
+        ...cloudResult,
+        provider: cloudResult.provider || requestedCloudProvider,
+        targetBackend: 'cloud',
+        isMoe: false,
+        engineLabel: `[Engine: ${requestedCloudProvider}]`,
+        durationMs: Date.now() - startMs
+      };
+    }
+
     // Direct cloud / custom OpenAI-compatible routing when explicitly selected (e.g. custom/auto)
     if (typeof effectiveModel === 'string' && effectiveModel.startsWith('custom/')) {
-      const customEndpoint = providerRegistry.getCustomEndpointConfig(profileId);
+      const reg = require('../providers/registry');
+      const customEndpoint = reg.getCustomEndpointConfig(profileId);
       const customKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'custom') : '';
       if (!customEndpoint?.baseUrl) {
         throw new Error('Custom endpoint URL is not configured.');
@@ -350,6 +382,7 @@ class ModelRouter {
           messages: finalMessages,
           temperature: effectiveTemp,
           maxTokens: effectiveMaxTokens,
+          tools,
           profileId,
           signal
         });
@@ -618,9 +651,83 @@ class ModelRouter {
    * Fallback to configured cloud providers if available
    */
   async _callCloudFallback({ model, messages, temperature, maxTokens, tools = null, profileId, signal }) {
+    const selectedProvider = this._getExplicitCloudProvider(model);
+    if (selectedProvider && !['openai', 'gemini', 'anthropic', 'groq', 'openrouter', 'deepseek'].includes(selectedProvider)) {
+      const aiProviders = require('../services/ai_providers');
+      const resolved = aiProviders.resolveProvider(model);
+      const baseUrl = resolved?.meta?.baseUrl;
+      const apiKey = aiProviders.getEffectiveKey(resolved?.providerId, profileId);
+      if (resolved && baseUrl && (apiKey || resolved.meta?.keyless || resolved.providerId === 'pollinations')) {
+        const endpoint = `${String(baseUrl).replace(/\/+$/, '')}/chat/completions`;
+        return this._callOpenAICompatible({
+          url: endpoint,
+          apiKey: apiKey || resolved.meta?.anonymousKey || '',
+          model: resolved.rawModel,
+          messages,
+          temperature,
+          maxTokens,
+          tools,
+          provider: resolved.providerId,
+          signal
+        });
+      }
+    }
+    if (selectedProvider === 'openai') {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'openai') : null;
+      if (!apiKey) return null;
+      return this._callOpenAICompatible({
+        url: 'https://api.openai.com/v1/chat/completions',
+        apiKey,
+        model: model.startsWith('openai/') ? model.slice('openai/'.length) : model,
+        messages,
+        temperature,
+        maxTokens,
+        tools,
+        provider: 'openai',
+        signal
+      });
+    }
+    if (selectedProvider === 'gemini') {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'gemini') : null;
+      if (!apiKey) return null;
+      const geminiConfig = providerRegistry.getAdapter('gemini');
+      return this._callOpenAICompatible({
+        url: `${(geminiConfig?.defaultBaseUrl || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '')}/chat/completions`,
+        apiKey,
+        model: model.startsWith('gemini/') ? model.slice('gemini/'.length) : model,
+        messages,
+        temperature,
+        maxTokens,
+        tools,
+        provider: 'gemini',
+        signal
+      });
+    }
+    if (selectedProvider === 'anthropic') {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'anthropic') : null;
+      if (!apiKey) return null;
+      return this._callAnthropic({ model, messages, temperature, maxTokens, tools, apiKey, signal });
+    }
+    if (selectedProvider === 'groq') {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'groq') : null;
+      if (!apiKey) return null;
+      return this._callOpenAICompatible({ url: 'https://api.groq.com/openai/v1/chat/completions', apiKey, model: model.replace(/^groq\//, ''), messages, temperature, maxTokens, tools, provider: 'groq', signal });
+    }
+    if (selectedProvider === 'openrouter') {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'openrouter') : null;
+      if (!apiKey) return null;
+      return this._callOpenAICompatible({ url: 'https://openrouter.ai/api/v1/chat/completions', apiKey, model: model.replace(/^openrouter\//, ''), messages, temperature, maxTokens, tools, provider: 'openrouter', signal });
+    }
+    if (selectedProvider === 'deepseek') {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'deepseek') : null;
+      if (!apiKey) return null;
+      return this._callOpenAICompatible({ url: 'https://api.deepseek.com/chat/completions', apiKey, model: model.replace(/^deepseek\//, '') || 'deepseek-chat', messages, temperature, maxTokens, tools, provider: 'deepseek', signal });
+    }
+
     // Check Custom Endpoint (e.g., FreeLLMAPI proxy)
     try {
-      const customEndpoint = providerRegistry.getCustomEndpointConfig(profileId);
+      const reg = require('../providers/registry');
+      const customEndpoint = reg.getCustomEndpointConfig(profileId);
       const customKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, 'custom') : null;
       if (customEndpoint?.baseUrl && customKey) {
         return await this._callOpenAICompatible({
@@ -650,6 +757,7 @@ class ModelRouter {
           messages,
           temperature,
           maxTokens,
+          tools,
           provider: 'groq',
           signal
         });
@@ -669,6 +777,7 @@ class ModelRouter {
           messages,
           temperature,
           maxTokens,
+          tools,
           provider: 'openrouter',
           signal
         });
@@ -688,6 +797,7 @@ class ModelRouter {
           messages,
           temperature,
           maxTokens,
+          tools,
           provider: 'deepseek',
           signal
         });
@@ -696,7 +806,123 @@ class ModelRouter {
       }
     }
 
+    // Use configured first-party credentials when the local runtime is offline.
+    for (const [provider, fallbackModel] of [['openai', 'gpt-4o-mini'], ['gemini', 'gemini-2.0-flash'], ['anthropic', 'claude-3-5-haiku-latest']]) {
+      const apiKey = credentialStore.getSecret ? credentialStore.getSecret(profileId, provider) : null;
+      if (!apiKey) continue;
+      try {
+        if (provider === 'anthropic') return await this._callAnthropic({ model: fallbackModel, messages, temperature, maxTokens, tools, apiKey, signal });
+        const baseUrl = provider === 'gemini'
+          ? `${(providerRegistry.getAdapter('gemini')?.defaultBaseUrl || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '')}/chat/completions`
+          : 'https://api.openai.com/v1/chat/completions';
+        return await this._callOpenAICompatible({ url: baseUrl, apiKey, model: fallbackModel, messages, temperature, maxTokens, tools, provider, signal });
+      } catch (e) {
+        console.warn(`[MODEL_ROUTER] ${provider} fallback failed:`, e.message);
+      }
+    }
+
     return null;
+  }
+
+  _getExplicitCloudProvider(model) {
+    const name = String(model || '').toLowerCase();
+    if (name.startsWith('openai/') || /^(gpt-|o1(?:-|$)|o3(?:-|$))/.test(name)) return 'openai';
+    if (name.startsWith('anthropic/') || name.startsWith('claude-')) return 'anthropic';
+    if (name.startsWith('gemini/') || name.startsWith('gemini-')) return 'gemini';
+    if (name.startsWith('groq/')) return 'groq';
+    if (name.startsWith('openrouter/')) return 'openrouter';
+    if (name.startsWith('deepseek/')) return 'deepseek';
+    const aiProviders = require('../services/ai_providers');
+    const resolved = aiProviders.resolveProvider(model);
+    if (resolved?.providerId && resolved.providerId !== 'openrouter') return resolved.providerId;
+    return null;
+  }
+
+  async _callAnthropic({ model, messages, temperature, maxTokens, tools = null, apiKey, signal }) {
+    const endpoint = `${providerRegistry.getAdapter('anthropic')?.defaultBaseUrl || 'https://api.anthropic.com/v1'}/messages`;
+    let system = '';
+    const anthropicMessages = [];
+    const appendMessage = (role, content) => {
+      const last = anthropicMessages[anthropicMessages.length - 1];
+      const blocks = Array.isArray(content)
+        ? content.flatMap((part) => {
+          if (part?.type === 'text' && typeof part.text === 'string') return [{ type: 'text', text: part.text }];
+          if (part?.type === 'image_url' && typeof part.image_url?.url === 'string') {
+            const imageUrl = part.image_url.url;
+            const dataUrl = imageUrl.match(/^data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/=]+)$/i);
+            if (dataUrl) return [{ type: 'image', source: { type: 'base64', media_type: dataUrl[1].toLowerCase(), data: dataUrl[2] } }];
+            if (/^https:\/\//i.test(imageUrl)) return [{ type: 'image', source: { type: 'url', url: imageUrl } }];
+          }
+          return [];
+        })
+        : [{ type: 'text', text: String(content || '') }];
+      if (last?.role === role) last.content.push(...blocks);
+      else anthropicMessages.push({ role, content: blocks });
+    };
+
+    for (const message of messages || []) {
+      if (message.role === 'system') {
+        system += `${system ? '\n\n' : ''}${message.content || ''}`;
+      } else if (message.role === 'tool') {
+        appendMessage('user', [{
+          type: 'tool_result',
+          tool_use_id: message.tool_call_id,
+          content: String(message.content || '')
+        }]);
+      } else if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+        const content = [];
+        if (message.content) content.push({ type: 'text', text: message.content });
+        for (const call of message.tool_calls) {
+          const fn = call.function || {};
+          let input = {};
+          try { input = typeof fn.arguments === 'string' ? JSON.parse(fn.arguments) : (fn.arguments || {}); } catch (_) {}
+          content.push({ type: 'tool_use', id: call.id, name: fn.name, input });
+        }
+        appendMessage('assistant', content);
+      } else {
+        appendMessage(message.role === 'assistant' ? 'assistant' : 'user', message.content || '');
+      }
+    }
+
+    const payload = {
+      model: String(model).replace(/^anthropic\//, ''),
+      max_tokens: maxTokens,
+      temperature,
+      messages: anthropicMessages
+    };
+    if (system) payload.system = system;
+    if (Array.isArray(tools) && tools.length > 0) {
+      payload.tools = tools.map((tool) => ({
+        name: tool.function.name,
+        description: tool.function.description,
+        input_schema: tool.function.parameters
+      }));
+    }
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': String(apiKey).trim(), 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify(payload),
+      signal: signal || AbortSignal.timeout(45000)
+    });
+    const responseText = await response.text();
+    if (!response.ok) throw new Error(`Anthropic returned HTTP ${response.status}: ${responseText.slice(0, 200)}`);
+    const data = JSON.parse(responseText);
+    const content = (data.content || []).filter((block) => block.type === 'text').map((block) => block.text).join('');
+    const toolCalls = (data.content || []).filter((block) => block.type === 'tool_use').map((block) => ({
+      id: block.id,
+      type: 'function',
+      function: { name: block.name, arguments: JSON.stringify(block.input || {}) }
+    }));
+    return {
+      choices: [{ message: { role: 'assistant', content, tool_calls: toolCalls }, finish_reason: data.stop_reason || 'stop' }],
+      content,
+      text: content,
+      tool_calls: toolCalls,
+      model: data.model || model,
+      provider: 'anthropic',
+      usage: data.usage
+    };
   }
 
   /**
