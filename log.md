@@ -268,3 +268,19 @@ node bin/abyx.js run "Research microservices, scaffold an Express service, test 
 # 4. Run the Full Test Suite
 npm test
 ```
+
+
+---
+
+## 5. Chronological Engineering Updates (November – December 2026)
+
+- **Harness & Runtime Unification (`232b037` → `6744353`):**
+  - Added Command Palette (`Ctrl+K`), `HarnessInsights.jsx`, `ContextManager` spill-to-disk paging, `McpToolAdapter` bridge, ESM/Python LSP diagnostics, persistent sandbox/terminal sessions, doom-loop & verification gates.
+  - Wired `Orchestrator` and `phase4_routes.cjs` (`/api/subagents/invoke`) through `RuntimeController`, `WorkspaceIsolation`, and `AbortController` cancellation.
+  - Migrated `TaskStore` and `EventStore` to transactional SQLite (`WAL` mode) with monotonic per-run sequence replay (`GET /api/agent/runs/:id/events`).
+  - Hardened `SandboxManager` Docker calls (`execFile` argument arrays), removed wildcard CORS headers, enabled Electron `sandbox: true` + `will-navigate` guard, and wrote `IMPLEMENTATION/UI_RUNTIME_INTEGRATION_REPORT.md`.
+- **MoE Dynamic Routing & Hardware Tuning (`3dd7909` → `b2c3f0a`, `651eb89`, `2b96a47`):**
+  - Added `agent/moe_detector.js` + `providers/strata_adapter.js` (MoE → Strata on `:8080`, Dense → Llama on `:10086`), normalized Strata served model IDs, tuned RTX 5060 8 GB flags (`64k`, `k8v4`, `parallel=1`, anti-loop sampling), installed PolyStrata `v0.2.20-poly.6`, raised `AbyxV2 9B` default context to 64k, and added PrismML CUDA 13.3 backend routing for `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` (`ggml type 143`).
+- **Self-Learning, Cloud Routing & Portable Packaging (`7925092` → `8030502`):**
+  - Added `services/self_learning.js` for automatic memory recall & preference learning across chat turns; fixed `ExecutionLogger.getRun`.
+  - Connected `http://127.0.0.1:31415/v1` (`FreeLLMAPI Auto/Fusion`) in Windows DPAPI vault, exposed it in Cloud, fixed `ModelRouter._callOpenAICompatible()` `fetch()` + `tools` support, cleaned up the sidebar/model picker, and packaged `ABYX-Harness-Portable.zip` (`102.19 MB`) for sharing.

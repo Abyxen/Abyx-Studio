@@ -283,3 +283,42 @@ npm test
   3. **Silent Terminal-Free Background Execution:** `electron/main.js` spawns PowerShell with `-WindowStyle Hidden`, `-NonInteractive`, and `windowsHide: true`. `setup-tts.ps1` executes `npm-cli.js` directly via `node.exe` instead of invoking batch files.
   4. **Lightweight Installer (~80MB):** Removed multi-gigabyte pre-downloaded backend archives from `package.json` `extraResources`. Backend runtimes download autonomously on demand.
   5. **Per-User NSIS Configuration:** Set `"perMachine": false` in `package.json` NSIS settings to avoid administrative UAC friction.
+
+
+---
+
+## 6. Complete Chronological Engineering Log (October – December 2026)
+
+### Phase A — Foundation, Local Studio & Ground-Up Rebuild (`afd1cf3` → `ed8dc67`)
+- **Initial Release (`afd1cf3` – `9d72fa2`):** Built ABYX Unified AI Studio (local GGUF chat, image generation, speech-to-text, Kokoro TTS, workspace isolation, and multi-provider routing) and removed third-party template branding.
+- **Pi Integration & Crash Guards (`765841d` – `06a2db4`):** Added zero-emoji UI mode, unified `<think>` reasoning pill & trace, context gauge, thread branching, universal drag-and-drop, 260k context ceiling, `q4_0` KV cache protection, and unhandled exception crash guards.
+- **Workspace & Harness Console (`3214e91` – `4e7d59e`):** Organized workspace projects into dated folders, integrated `TerminalConsole.jsx`, `DiffViewer.jsx`, and Agent Studio sidebar.
+- **Ground-Up Multi-Agent Rebuild (`ddb63f7` – `9b5ff56`):**
+  - Implemented Phase 7 multi-agent DAG orchestration (`agent/orchestrator.js`) with durable SQLite checkpoints and recovery.
+  - Implemented Phase 8 3-tier memory (`agent/memory/memory_manager.js`), `SKILL.md` engine, and plugin lifecycle manager.
+  - Implemented Phase 9 `VerificationEngine`, `ReviewerAgent`, `AutonomousRecovery`, and 100-task `BenchmarkSuite`.
+
+### Phase B — Desktop Packaging & Audit Stabilization (`3a4647f` → `9a38a`)
+- **Electron Standalone Packaging (`3a4647f` – `8f57415`):** Packaged ABYX as a standalone Electron desktop app with native `Abyx.exe`, NSIS `setup.exe`, universal binary document generation (`PDF`, `DOCX`, `XLSX`, `PPTX`, `ZIP`), and 32k context optimization.
+- **Audit & Startup Fix (`3d29082` – `9a38a`):** Fixed `C:\Program Files` read-only permission failures by adding `Documents/.abyx/app` writable fallback, hidden PowerShell installers, and per-user NSIS configuration.
+
+### Phase C — Production Harness, Strata MoE Routing & Performance (`232b037` → `b2c3f0a`)
+- **UI & Observability Upgrade (`232b037`, `f2b545e`):** Added `CommandPalette` (`Ctrl+K`), `HarnessInsights.jsx`, Tailwind v4, lazy-loaded secondary tabs, mount-on-demand to eliminate idle polling, and `TopStatusBar` engine/Ctrl+K badges.
+- **Microkernel Harness Capabilities (`5214ee8`, `a778042`):** Added spill-to-disk tool output paging in `ContextManager`, `McpToolAdapter` bridge, ESM/Python LSP diagnostics, persistent sandbox/terminal sessions, doom-loop detector, verification gate, SSE token streaming, `/api/git/exec`, and exact `/tokenize` context telemetry + `tok/s` UI.
+- **Architecture-Aware Dynamic Routing (`3dd7909` → `b2c3f0a`):**
+  - Added `agent/moe_detector.js` (GGUF header `expert_count` / `general.architecture` + regex fallback) to route **MoE** models (`Inkling 2 Mini`, `Mixtral`, `Qwen MoE`, `DeepSeek-V2/V3`, `DBRX`) to **Strata** (`providers/strata_adapter.js`, port `8080`) and **Dense** models to **Llama** (`10086` / Ollama).
+  - Normalized Strata served model IDs (`getServedLlmModelId` / `normalizeModelId`), tuned RTX 5060 (8 GB VRAM) + 32 GB RAM flags (`--context 65536 --kv k8v4 --parallel 1 --vision off --mtp on --tune thorough`), and added anti-looping sampling defaults (`repeat_penalty: 1.15`, `presence_penalty: 0.15`, `frequency_penalty: 0.1`).
+  - Installed **PolyStrata `v0.2.20-poly.6`** (`strata-poly.exe`) alongside Strata `0.2.22`.
+
+### Phase D — Mission Control Architecture, Security Hardening & Unified Runtime (`e7e0dc7` → `6744353`)
+- **Unified Runtime & Isolation:** Wired `Orchestrator` (`agent/orchestrator.js`) and `phase4_routes.cjs` (`/api/subagents/invoke`) through `RuntimeController`, `WorkspaceIsolation` (real project file copies / Git worktrees), and `AbortController` cancellation propagation.
+- **Transactional SQLite Persistence:** Upgraded `agent/task_store.js` (`orchestrations_tasks` + `task_events`) and `agent/event_store.js` (`runtime_events` with monotonic per-run `sequence` for `Last-Event-ID` / `?since=` SSE replay).
+- **Security Hardening:** Converted `SandboxManager` Docker execution to `execFile('docker', args)` argument arrays with `--user 1000:1000`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`; removed all wildcard `Access-Control-Allow-Origin: *` headers in favor of `Cross-Origin-Resource-Policy: same-origin` + `validateLocalRequest`; enabled `sandbox: true` and `will-navigate` origin blocking in `electron/main.js`; removed silent placeholder audio in `services/voice_studio_service.js`.
+- **Mission Control UI & Contracts:** Implemented 14 canonical `AgentRunStatus` lifecycle states, `POST /api/agent/runs` (idempotent), `GET /api/agent/runs/:id/events` (SSE replay), `pause`/`resume`/`cancel`, `GET /api/providers/capabilities`, `POST /api/providers/:id/test`, centralized `missionControlApi.js`, `useRunStream.js`, and modular `components/mission/*` views consolidated into `Settings.jsx` (`Runs`, `Capabilities`, `AI Providers`).
+
+### Phase E — Model Support, Self-Learning Loop, Cloud Proxy & Portable Release (`651eb89` → `8030502`)
+- **64k Abyx Context & PrismML Ternary Support (`651eb89`, `2b96a47`):** Raised `AbyxV2 9B.gguf` default context to `65536` (64k) on 8 GB VRAM; installed `PrismML-Eng/llama.cpp` (`prism-b12232-f702476` CUDA 13.3) into `app/llm-backend/win/prism-cuda/` and wired automatic `prism-cuda` routing for `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf` (`ggml type 143`) at 16k context.
+- **Continuous Self-Learning Memory (`7925092`):** Added `services/self_learning.js` (`augmentMessagesWithLearnedMemory` + `learnFromInteraction`) wired into `serve.cjs` chat streams so ABYX recalls and learns user preferences, corrections, and technical patterns over time; fixed `ExecutionLogger.getRun`.
+- **UI & Model Picker Cleanup (`cb06e53`, `da9a0c6`, `33eedb6`):** Kept sidebar minimal (`New chat`, `Images`, `Transcribe`, `Voice`, `Models`, `Settings`), moved `Runs`/`Capabilities`/`Providers` into Settings, clamped the chat model picker inside the viewport, removed Thinking Effort, removed hardcoded `"local"` / `"AbyxV2 9B"` defaults in favor of `"Select model"`, and displayed the actual model used per message.
+- **FreeLLMAPI Cloud & Tool Execution (`9132c7d`, `9c39707`, `2b3b1ca`, `8030502`):** Connected `http://127.0.0.1:31415/v1` securely in Windows DPAPI vault, exposed `FreeLLMAPI Auto` (`custom/auto`) & `FreeLLMAPI Fusion` (`custom/fusion`) under Cloud, fixed SSE `type: "error"` surfacing in `api.js`, and upgraded `ModelRouter._callOpenAICompatible()` to `fetch()` with full `tools` / `tool_calls` support.
+- **Shareable Portable Package:** Built `ABYX-Harness-Portable.zip` (`102.19 MB`, verified `12,901` entries with `Abyx.bat` auto-setup) excluding `node_modules`, binaries, models, and personal data/keys.
