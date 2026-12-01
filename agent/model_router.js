@@ -297,30 +297,6 @@ class ModelRouter {
 
     const effectiveModel = model === 'auto' ? this.defaultModel : model;
 
-    const requestedCloudProvider = this._getExplicitCloudProvider(effectiveModel);
-    if (requestedCloudProvider) {
-      const cloudResult = await this._callCloudFallback({
-        model: effectiveModel,
-        messages: finalMessages,
-        temperature: effectiveTemp,
-        maxTokens: effectiveMaxTokens,
-        tools,
-        profileId,
-        signal
-      });
-      if (!cloudResult) {
-        throw new Error(`The selected ${requestedCloudProvider} provider is not configured for agent tool execution.`);
-      }
-      return {
-        ...cloudResult,
-        provider: cloudResult.provider || requestedCloudProvider,
-        targetBackend: 'cloud',
-        isMoe: false,
-        engineLabel: `[Engine: ${requestedCloudProvider}]`,
-        durationMs: Date.now() - startMs
-      };
-    }
-
     // Direct cloud / custom OpenAI-compatible routing when explicitly selected (e.g. custom/auto)
     if (typeof effectiveModel === 'string' && effectiveModel.startsWith('custom/')) {
       const reg = require('../providers/registry');
@@ -346,6 +322,30 @@ class ModelRouter {
         targetBackend: 'cloud',
         isMoe: false,
         engineLabel: `[Engine: Custom (${customEndpoint.baseUrl})]`,
+        durationMs: Date.now() - startMs
+      };
+    }
+
+    const requestedCloudProvider = this._getExplicitCloudProvider(effectiveModel);
+    if (requestedCloudProvider) {
+      const cloudResult = await this._callCloudFallback({
+        model: effectiveModel,
+        messages: finalMessages,
+        temperature: effectiveTemp,
+        maxTokens: effectiveMaxTokens,
+        tools,
+        profileId,
+        signal
+      });
+      if (!cloudResult) {
+        throw new Error(`The selected ${requestedCloudProvider} provider is not configured for agent tool execution.`);
+      }
+      return {
+        ...cloudResult,
+        provider: cloudResult.provider || requestedCloudProvider,
+        targetBackend: 'cloud',
+        isMoe: false,
+        engineLabel: `[Engine: ${requestedCloudProvider}]`,
         durationMs: Date.now() - startMs
       };
     }
